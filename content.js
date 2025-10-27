@@ -236,7 +236,7 @@ window.addEventListener('DOMContentLoaded', () => {
     function startNextDayFeature() {
         if (nextDayIntervalId) return;
         nextDayIntervalId = setInterval(() => {
-            const targetUrl = 'https://sp.spx.shopee.tw/outbound-management/pack-to/detail/';
+            const targetUrl = 'https://sp.spx.shopee.tw/outbound-management-new/pack-to/detail/';
             if (window.location.href.includes(targetUrl)) {
                 checkAndClickNextDay();
                 addOrUpdateNextDayCheckbox();
@@ -268,7 +268,7 @@ window.addEventListener('DOMContentLoaded', () => {
     function startAutoScanFeatures() {
         if (autoScanIntervalId) return;
         autoScanIntervalId = setInterval(() => {
-            const packToUrl = 'https://sp.spx.shopee.tw/outbound-management/pack-to/detail/';
+            const packToUrl = 'https://sp.spx.shopee.tw/outbound-management-new/pack-to/detail/';
             const dropOffUrl = 'https://sp.spx.shopee.tw/outbound-management/pack-drop-off-to';
             const currentHref = window.location.href;
 
