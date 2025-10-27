@@ -353,14 +353,14 @@ window.addEventListener('DOMContentLoaded', () => {
 
 
     function checkAndClickNextDay() {
-        const divElements = document.querySelectorAll('.ssc-input-shape-default');
+        const divElements = document.querySelectorAll('.ssc-react-input-input');
         if (divElements.length >= 3) {
             const secoundDivElement = divElements[2];
             const inputElement = secoundDivElement.querySelector('input');
             if (inputElement && !inputElement.dataset.nextDayFocusListenerAdded) {
                 inputElement.addEventListener('focus', function() {
-                    this.value = 'BOX999999999';
-                    const btnDistance = document.querySelector('.ssc-button.btn-distance');
+                    this.value = '';
+                    const btnDistance = document.querySelector('.ssc-react-button.ssc-react-button-normal');
                     if (btnDistance) btnDistance.click();
                 });
                 inputElement.dataset.nextDayFocusListenerAdded = "true";
@@ -371,7 +371,7 @@ window.addEventListener('DOMContentLoaded', () => {
                     if (!button.dataset.myCustomCompletionListener) {
                         button.addEventListener('click', () => {
                             setTimeout(() => {
-                                const btnDistance = document.querySelector('.ssc-button.btn-distance');
+                                const btnDistance = document.querySelector('.ssc-react-button.ssc-react-button-normal');
                                 if (btnDistance) btnDistance.click();
                             }, 300);
                         });
@@ -385,7 +385,7 @@ window.addEventListener('DOMContentLoaded', () => {
     function autoFocusForSingleItem() {
         const tableRows = document.querySelectorAll('.ssc-table-row.ssc-table-row-normal');
         if (tableRows.length === 1) {
-            const divElements = document.querySelectorAll('.ssc-input-shape-default');
+            const divElements = document.querySelectorAll('.ssc-react-input-input');
             if (divElements.length >= 3) {
                 const secoundDivElement = divElements[2];
                 const inputElement = secoundDivElement.querySelector('input');
