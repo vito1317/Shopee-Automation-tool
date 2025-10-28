@@ -301,10 +301,11 @@ window.addEventListener('DOMContentLoaded', () => {
             if (!featureStates.featureNextDayAutoStartEnabled) return;
             for (const mutation of mutationsList) {
                 for (const node of mutation.addedNodes) {
-                    if (node.nodeType === 1 && node.classList.contains('ssc-react-message-content')) {
+                    if (node.nodeType === 1 && node.classList.contains('ssc-react-message')) {
                         const isSuccess = node.querySelector('.ssc-react-icon.ssc-react-message__icon--success');
+                        const isSuccesstest = node.querySelector('.ssc-react-message-content');
                         const hasSuccessText = node.textContent.includes('列印成功');
-                        if (isSuccess && hasSuccessText) {
+                        if (isSuccess && hasSuccessText || isSuccesstest && hasSuccessText) {
                                 console.log('NDD: 檢測到列印成功訊息');
                                 console.log('NDD: 當前 featureStates.featureNextDayNDDModeEnabled:', featureStates.featureNextDayNDDModeEnabled);
                                 console.log('NDD: 檢查 dataset.nddReceiveTaskId 在檢測到成功時的值:', document.documentElement.dataset.nddReceiveTaskId);
