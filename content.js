@@ -301,8 +301,8 @@ window.addEventListener('DOMContentLoaded', () => {
             if (!featureStates.featureNextDayAutoStartEnabled) return;
             for (const mutation of mutationsList) {
                 for (const node of mutation.addedNodes) {
-                    if (node.nodeType === 1 && node.classList.contains('ssc-message')) {
-                        const isSuccess = node.querySelector('.ssc-message-icon.ssc-message-success');
+                    if (node.nodeType === 1 && node.classList.contains('ssc-react-message-content')) {
+                        const isSuccess = node.querySelector('.ssc-react-icon.ssc-react-message__icon--success');
                         const hasSuccessText = node.textContent.includes('列印成功');
                         if (isSuccess && hasSuccessText) {
                                 console.log('NDD: 檢測到列印成功訊息');
@@ -354,25 +354,41 @@ window.addEventListener('DOMContentLoaded', () => {
 
     function checkAndClickNextDay() {
         const divElements = document.querySelectorAll('.ssc-react-input-input');
-        if (divElements.length >= 3) {
-            const secoundDivElement = divElements[2];
+        if (divElements.length >= 2) {
+            const secoundDivElement = divElements[1];
             const inputElement = secoundDivElement.querySelector('input');
             if (inputElement && !inputElement.dataset.nextDayFocusListenerAdded) {
                 inputElement.addEventListener('focus', function() {
-                    this.value = '';
-                    const btnDistance = document.querySelector('.ssc-react-button.ssc-react-button-normal');
-                    if (btnDistance) btnDistance.click();
+                    this.value = 'BOX9999999999';
+                    const firstButton = document.querySelector('.ssc-react-button.ssc-react-button-normal');
+                    if (firstButton) {
+                        firstButton.click();
+                        setTimeout(() => {
+                            const secondButton = document.querySelector('.ssc-react-modal-content .ssc-react-button.ssc-react-button-normal:not(.ssc-react-button-danger)');
+                            if (secondButton) {
+                                secondButton.click();
+                            }
+                        }, 0);
+                    }
                 });
                 inputElement.dataset.nextDayFocusListenerAdded = "true";
             }
-            const buttons = document.querySelectorAll('.ssc-button.ssc-btn-type-primary:not(.ssc-btn-plain)');
+            const buttons = document.querySelectorAll('.ssc-react-button.ssc-react-button-primary:not(.ssc-btn-plain)');
             buttons.forEach(button => {
                 if (button.textContent.trim() === '完成') { 
                     if (!button.dataset.myCustomCompletionListener) {
                         button.addEventListener('click', () => {
                             setTimeout(() => {
                                 const btnDistance = document.querySelector('.ssc-react-button.ssc-react-button-normal');
-                                if (btnDistance) btnDistance.click();
+                                if (btnDistance) {
+                                    btnDistance.click();
+                                    setTimeout(() => {
+                                        const secondButton = document.querySelector('.ssc-react-modal-content .ssc-react-button.ssc-react-button-normal:not(.ssc-react-button-danger)');
+                                        if (secondButton) {
+                                            secondButton.click();
+                                        }
+                                    }, 0);
+                                }
                             }, 300);
                         });
                         button.dataset.myCustomCompletionListener = "true"; 
