@@ -324,7 +324,8 @@ async function handleRelay(request) {
             tracking: String((p && p.tracking) || '').toUpperCase(),
             cabinet: String((p && p.cabinet) || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20),
             scanned: !!(p && p.scanned),
-            photo: /^https:\/\/[^\s"'<>]{1,580}$/.test(String((p && p.photo) || '')) ? String(p.photo) : ''
+            photo: /^https:\/\/[^\s"'<>]{1,580}$/.test(String((p && p.photo) || '')) ? String(p.photo) : '',
+            item: cleanText((p && p.item) || '', 80)
         }))
         .filter(p => RELAY_CODE_RE.test(p.tracking));
     const active = !!request.active && parcels.length > 0;

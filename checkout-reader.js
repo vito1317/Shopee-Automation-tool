@@ -243,6 +243,38 @@
         return '';
     }
 
+    // ---- 蝦皮特選（SCS）包裹：畫面上已顯示的商品名稱（只讀畫面文字，不點「顯示」、不呼叫 API） ----
+    const ITEM_HEADER_RE = /商品|品名|內容物|item|product|sku/i;
+    const SCS_RE = /蝦皮特選|特選|\bSCS\b/i;
+
+    function columnIndex(row, re) {
+        for (let node = row.parentNode; node && node.querySelectorAll; node = node.parentNode) {
+            for (const header of node.querySelectorAll(HEADER_CELL_SELECTOR)) {
+                if (!isCell(header) || !re.test(text(header))) continue;
+                const index = directCells(header.parentNode).indexOf(header);
+                if (index >= 0) return index;
+            }
+        }
+        return -1;
+    }
+
+    // 回傳 Map(物流單號 → 商品名稱)，只含列上看得出是蝦皮特選、且商品欄有文字（不是遮罩）的包裹。
+    function readScsItems(root) {
+        root = root || document;
+        const out = new Map();
+        for (const row of root.querySelectorAll(ROW_SELECTOR)) {
+            const cells = rowCells(row);
+            const tracking = findTracking(cells);
+            if (!tracking || out.has(tracking) || !SCS_RE.test(text(row))) continue;
+            const index = columnIndex(row, ITEM_HEADER_RE);
+            const cell = index >= 0 ? directCells(row)[index] : null;
+            const item = cell ? text(cell) : '';
+            // 遮罩（***）或空白就不送
+            if (item && !/^[*＊•·\s-]+$/.test(item)) out.set(tracking, item.slice(0, 80));
+        }
+        return out;
+    }
+
     // 回傳 [{trackingNo, cabinet, photoUrl}]。外層容器若也符合列的選擇器，
     // 只要它裡面還有其他帶單號的列就略過，避免整張表被當成一列。同一單號只留一筆（欄位互補）。
     function readParcels(root) {
@@ -289,5 +321,5 @@
         return counts;
     }
 
-    window.SpxCheckoutReader = { read, readParcels, countByCabinet, parseAmount, formatAmount };
+    window.SpxCheckoutReader = { read, readParcels, readScsItems, countByCabinet, parseAmount, formatAmount };
 })();

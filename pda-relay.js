@@ -21,6 +21,7 @@
     const WAIT_INPUT_MS = 15000; // 等 PIN 驗證完、掃描欄可輸入的最長時間
 
     let enabled = true;
+    let showItems = false; // 蝦皮特選商品名稱同步到 PDA（預設關）
     let master = true;
     let busy = false;
     const scanned = new Set(); // 這位客人已刷的單號（PDA 刷入或手動刷）
@@ -186,11 +187,16 @@
         }
         const key = taskKey(parcels.map(p => p.trackingNo));
         if (key !== lastSession.key) scanned.clear(); // 換客人
+        let items = new Map();
+        if (showItems && typeof reader.readScsItems === 'function') {
+            try { items = reader.readScsItems(document); } catch (e) { items = new Map(); }
+        }
         const payload = parcels.map(p => ({
             tracking: p.trackingNo,
             cabinet: p.cabinet || '',
             scanned: scanned.has(String(p.trackingNo).toUpperCase()),
-            photo: p.photoUrl || ''
+            photo: p.photoUrl || '',
+            item: items.get(p.trackingNo) || ''
         }));
         const sig = key + ':' + payload.filter(p => p.scanned).length;
         if (sig === lastSession.sig && now - lastSession.at < SESSION_HEARTBEAT_MS) return;
@@ -212,15 +218,16 @@
 
     function loadSettings() {
         if (!alive()) return;
-        chrome.storage.sync.get(['featurePdaRelayEnabled', 'masterEnabled'], data => {
+        chrome.storage.sync.get(['featurePdaRelayEnabled', 'featurePdaRelayItemsEnabled', 'masterEnabled'], data => {
             enabled = data.featurePdaRelayEnabled !== false;
+            showItems = data.featurePdaRelayItemsEnabled === true;
             master = data.masterEnabled !== false;
         });
     }
     loadSettings();
     try {
         chrome.storage.onChanged.addListener((changes, area) => {
-            if (area === 'sync' && (changes.featurePdaRelayEnabled || changes.masterEnabled)) loadSettings();
+            if (area === 'sync' && (changes.featurePdaRelayEnabled || changes.featurePdaRelayItemsEnabled || changes.masterEnabled)) loadSettings();
         });
     } catch (e) {
         /* 擴充功能已重新載入 */
