@@ -260,5 +260,24 @@
         return [...byTracking.values()];
     }
 
-    window.SpxCheckoutReader = { read, readParcels, parseAmount, formatAmount };
+    // 每個櫃位有幾件包裹：以物流單號去重（同一件包裹出現在多列只算一次）。
+    // 讀不到物流單號時，改數有幾列的櫃位欄是這個櫃位。
+    function countByCabinet(root) {
+        root = root || document;
+        const counts = {};
+        const parcels = readParcels(root).filter(p => p.cabinet);
+        if (parcels.length > 0) {
+            parcels.forEach(p => { counts[p.cabinet] = (counts[p.cabinet] || 0) + 1; });
+            return counts;
+        }
+        const rows = [...root.querySelectorAll(ROW_SELECTOR)]
+            .filter((row, _, all) => !all.some(other => other !== row && row.contains(other)));
+        rows.forEach(row => {
+            const cabinet = findCabinet(rowCells(row));
+            if (cabinet) counts[cabinet] = (counts[cabinet] || 0) + 1;
+        });
+        return counts;
+    }
+
+    window.SpxCheckoutReader = { read, readParcels, countByCabinet, parseAmount, formatAmount };
 })();

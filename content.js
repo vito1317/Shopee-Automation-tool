@@ -81,6 +81,7 @@ window.addEventListener('DOMContentLoaded', () => {
         featureTTSLocationEnabled: false,
         featureTTSAmountEnabled: false,
         featureTTSAppearanceEnabled: false,
+        featureTTSCabinetCountEnabled: true,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
         featureNextDayNDDModeEnabled: false,
@@ -185,6 +186,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const appearanceCache = new Map();   // trackingNo -> { done, phrase, source, weak, photoUrl, photoTries }
     let parcelCabinet = new Map();       // trackingNo -> 櫃位（A-01 格式）
     let announcedCabinets = new Set();   // 已唸過的櫃位
+    let cabinetCounts = {};              // 目前畫面上每個櫃位的件數
+    let spokenCabinetCounts = new Map(); // 每個櫃位唸過的件數
     let spokenAppearance = new Set();    // `${櫃位}|${外觀}` 已唸過
     let heldCabinets = null;             // 等外觀中的櫃位 { cabinets, lastThree, timer }
     let pendingFollowUps = [];           // 補唸「B3 是黑色塑膠袋」{ text, at }
@@ -581,6 +584,8 @@ window.addEventListener('DOMContentLoaded', () => {
     function resetAppearanceTask() {
         parcelCabinet = new Map();
         announcedCabinets = new Set();
+        cabinetCounts = {};
+        spokenCabinetCounts = new Map();
         spokenAppearance = new Set();
         if (heldCabinets) clearTimeout(heldCabinets.timer);
         heldCabinets = null;
@@ -783,6 +788,16 @@ window.addEventListener('DOMContentLoaded', () => {
         return phrases;
     }
 
+    function cabinetCountEnabled() {
+        return featureStates.featureTTSCabinetCountEnabled !== false;
+    }
+
+    // 件數用口語：一件、兩件……十件；超過十件直接唸數字。
+    function countPhrase(n) {
+        const words = ['', '一', '兩', '三', '四', '五', '六', '七', '八', '九', '十'];
+        return (n <= 10 ? words[n] : String(n)) + '件';
+    }
+
     function formatCabinet(text) {
         return text.replace(/([A-Za-z])-(\d{2})/, (match, p1, p2) => `${p1}${parseInt(p2, 10)}`);
     }
@@ -793,6 +808,11 @@ window.addEventListener('DOMContentLoaded', () => {
         return cabinets.map((cabinet, index) => {
             let line = formatCabinet(cabinet);
             if (index === 0) line = "櫃位 " + line;
+            const count = cabinetCounts[cabinet] || 0;
+            if (cabinetCountEnabled() && count > 0) {
+                line += ' ' + countPhrase(count);
+                spokenCabinetCounts.set(cabinet, count);
+            }
             if (withAppearance) {
                 const phrases = takeUnspokenPhrases(cabinet);
                 if (phrases.length > 0) line += ' ' + phrases.join('、');
@@ -884,6 +904,9 @@ window.addEventListener('DOMContentLoaded', () => {
         const reader = window.SpxCheckoutReader;
         if (!reader) return;
         const data = reader.read(document);
+        if (typeof reader.countByCabinet === 'function') {
+            try { cabinetCounts = reader.countByCabinet(document); } catch (e) { cabinetCounts = {}; }
+        }
 
         const withAppearance = appearanceEnabled() && typeof reader.readParcels === 'function';
         if (withAppearance) {
@@ -952,6 +975,18 @@ window.addEventListener('DOMContentLoaded', () => {
                     itemsToSpeakInOrder.push(...newLastThreeDigits);
                 }
             }
+        }
+
+        // 已唸過的櫃位後來又多出包裹（列表分批載入）：補唸新的件數
+        if (featureStates.featureTTSLocationEnabled && cabinetCountEnabled()) {
+            Object.keys(cabinetCounts).forEach(cabinet => {
+                const spoken = spokenCabinetCounts.get(cabinet);
+                const now = cabinetCounts[cabinet];
+                if (spoken !== undefined && now > spoken && announcedCabinets.has(cabinet)) {
+                    itemsToSpeakInOrder.push(`${formatCabinet(cabinet)} 共${countPhrase(now)}`);
+                    spokenCabinetCounts.set(cabinet, now);
+                }
+            });
         }
 
         if (featureStates.featureTTSAmountEnabled) {
