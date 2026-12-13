@@ -1,0 +1,181 @@
+// 報到機：客人輸入手機後，讓客人勾選這次要拿哪幾件。
+// 1. interceptor.js 把蝦皮 check_phone 的回應交過來（只讀）
+// 2. 用 pending_collection/list（蝦皮報到頁同款的唯讀查詢）取逐件物流單號與應付金額
+// 3. 客人勾選 → 送到 v3，取件頁與 PDA 會淡化／擋掉沒勾的包裹
+// 只顯示單號末四碼與金額；不顯示姓名、電話、商品。
+(function () {
+    'use strict';
+    if (window.__spxCheckinSelect) return;
+    window.__spxCheckinSelect = true;
+
+    const AUTO_CLOSE_MS = 90000;
+    const MAX_LOOKUPS = 10;
+    let enabled = false;
+    let overlay = null;
+    let closeTimer = null;
+    let lastPhoneKey = '';
+
+    function loadSettings() {
+        try {
+            chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled'], d => {
+                enabled = d.featureCheckinSelectEnabled === true && d.masterEnabled !== false;
+            });
+        } catch (e) { enabled = false; }
+    }
+    loadSettings();
+    try {
+        chrome.storage.onChanged.addListener((c, area) => {
+            if (area === 'sync' && (c.featureCheckinSelectEnabled || c.masterEnabled)) loadSettings();
+        });
+    } catch (e) {}
+
+    const digits = s => String(s || '').replace(/\D/g, '');
+
+    async function pendingRows(coNum) {
+        const qs = new URLSearchParams({ sample_co_num: coNum, sort_name: 'storage_id' });
+        const res = await fetch('/sp-api/point/collection/order/pending_collection/list?' + qs, { credentials: 'include', cache: 'no-store' });
+        if (!res.ok) return [];
+        const j = await res.json();
+        if (!j || j.retcode !== 0) return [];
+        const d = j.data;
+        return (Array.isArray(d) ? d : (d && Array.isArray(d.list) ? d.list : [])).filter(r => r && typeof r === 'object');
+    }
+
+    function amountOf(row) {
+        const pi = row.payment_info || {};
+        const n = Number(String(pi.cod_amount == null ? 0 : pi.cod_amount).replace(/,/g, ''));
+        return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    }
+
+    // 每位收件人的包裹（以 co_num 對應；對不到時以手機末三碼過濾 sample 查詢結果）
+    async function parcelsFor(recipient) {
+        const coNums = [...new Set((recipient.check_in_order_list || []).map(o => String((o && o.co_num) || '')).filter(Boolean))];
+        const suffix = digits(recipient.recipient_phone_suffix || recipient.recipient_phone).slice(-3);
+        const seen = new Map();
+        for (const co of coNums.slice(0, MAX_LOOKUPS)) {
+            let rows = [];
+            try { rows = await pendingRows(co); } catch (e) { rows = []; }
+            const mine = rows.filter(r => coNums.includes(String(r.co_num || '')));
+            const use = mine.length ? mine : rows.filter(r => suffix && digits(r.recipient_phone).slice(-3) === suffix);
+            for (const r of use) {
+                const tn = String(r.shipment_id || r.scan_tracking_number || '').toUpperCase().trim();
+                if (tn && !seen.has(tn)) seen.set(tn, { tracking: tn, cod: amountOf(r) });
+            }
+            if (seen.size && mine.length) continue;
+        }
+        return [...seen.values()];
+    }
+
+    function el(tag, attrs, children) {
+        const e = document.createElement(tag);
+        Object.assign(e, attrs || {});
+        for (const c of children || []) e.append(c);
+        return e;
+    }
+
+    function close() {
+        clearTimeout(closeTimer);
+        if (overlay) overlay.remove();
+        overlay = null;
+    }
+
+    function save(all, chosen) {
+        const selected = all.filter(p => chosen.has(p.tracking));
+        const unselected = all.filter(p => !chosen.has(p.tracking));
+        try {
+            chrome.runtime.sendMessage({
+                type: 'pickup:save',
+                selected: selected.map(p => p.tracking),
+                unselected: unselected.map(p => p.tracking),
+                selectedCod: selected.reduce((s, p) => s + p.cod, 0)
+            }, () => void chrome.runtime.lastError);
+        } catch (e) {}
+    }
+
+    function show(groups) {
+        close();
+        const all = groups.flatMap(g => g.parcels);
+        if (all.length < 2) {
+            if (all.length === 1) save(all, new Set(all.map(p => p.tracking)));
+            return; // 只有一件不用選
+        }
+        const chosen = new Set(all.map(p => p.tracking));
+        const style = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;';
+        overlay = el('div', { style: { cssText: style } });
+        overlay.style.cssText = style;
+        const box = el('div');
+        box.style.cssText = 'background:#fff;border-radius:24px;padding:28px;width:min(720px,94vw);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.35);';
+        const title = el('div', { textContent: '這次要拿哪幾件？' });
+        title.style.cssText = 'font-size:34px;font-weight:900;color:#0f172a;margin-bottom:6px;';
+        const sub = el('div', { textContent: '取消勾選這次不拿的包裹，再按「確定」。全部都拿請按「全部都拿」。' });
+        sub.style.cssText = 'font-size:18px;color:#475569;margin-bottom:18px;';
+        box.append(title, sub);
+
+        const summary = el('div');
+        summary.style.cssText = 'font-size:22px;font-weight:800;color:#ee4d2d;margin:14px 0;';
+        const confirmBtn = el('button', { type: 'button', textContent: '確定' });
+        const refresh = () => {
+            const sel = all.filter(p => chosen.has(p.tracking));
+            const cod = sel.reduce((s, p) => s + p.cod, 0);
+            summary.textContent = `已選 ${sel.length} / ${all.length} 件` + (cod ? `，應付 NT$${cod.toLocaleString()}` : '');
+            confirmBtn.disabled = sel.length === 0;
+            confirmBtn.style.opacity = sel.length ? '1' : '.4';
+        };
+
+        for (const p of all) {
+            const cb = el('input', { type: 'checkbox', checked: true });
+            cb.style.cssText = 'width:34px;height:34px;accent-color:#ee4d2d;flex:none;';
+            const label = el('label', {}, [
+                cb,
+                el('span', { textContent: '單號末四碼 ' + p.tracking.slice(-4) }),
+                el('span', { textContent: p.cod ? `貨到付款 NT$${p.cod.toLocaleString()}` : '已付款' })
+            ]);
+            label.style.cssText = 'display:flex;align-items:center;gap:16px;padding:16px 18px;margin:8px 0;border:2px solid #e2e8f0;border-radius:16px;font-size:24px;font-weight:700;color:#0f172a;cursor:pointer;';
+            label.lastChild.style.cssText = 'margin-left:auto;font-size:20px;color:#334155;';
+            cb.addEventListener('change', () => {
+                if (cb.checked) chosen.add(p.tracking); else chosen.delete(p.tracking);
+                label.style.opacity = cb.checked ? '1' : '.45';
+                refresh();
+                bump();
+            });
+            box.append(label);
+        }
+        box.append(summary);
+
+        const allBtn = el('button', { type: 'button', textContent: '全部都拿' });
+        const btnCss = 'flex:1;font-size:26px;font-weight:900;padding:18px;border-radius:16px;border:none;cursor:pointer;';
+        allBtn.style.cssText = btnCss + 'background:#f1f5f9;color:#0f172a;';
+        confirmBtn.style.cssText = btnCss + 'background:#ee4d2d;color:#fff;';
+        allBtn.addEventListener('click', () => { save(all, new Set(all.map(p => p.tracking))); close(); });
+        confirmBtn.addEventListener('click', () => { if (chosen.size) { save(all, chosen); close(); } });
+        const row = el('div', {}, [allBtn, confirmBtn]);
+        row.style.cssText = 'display:flex;gap:14px;';
+        box.append(row);
+        overlay.append(box);
+        (document.body || document.documentElement).append(overlay);
+        refresh();
+        // 客人走掉沒選：當作全部都拿
+        const bump = () => {
+            clearTimeout(closeTimer);
+            closeTimer = setTimeout(() => { save(all, new Set(all.map(p => p.tracking))); close(); }, AUTO_CLOSE_MS);
+        };
+        bump();
+    }
+
+    window.addEventListener('spx-ext-check-phone', async e => {
+        if (!enabled) return;
+        let j;
+        try { j = JSON.parse(e.detail); } catch (err) { return; }
+        if (!j || j.retcode !== 0 || !j.data) return;
+        const list = Array.isArray(j.data.check_in_list) ? j.data.check_in_list : [];
+        if (!list.length) return;
+        const key = list.map(r => (r.check_in_order_list || []).map(o => o && o.co_num).join(',')).join('|');
+        if (key === lastPhoneKey && overlay) return;
+        lastPhoneKey = key;
+        const groups = [];
+        for (const r of list.slice(0, 5)) {
+            try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
+        }
+        show(groups);
+    });
+})();

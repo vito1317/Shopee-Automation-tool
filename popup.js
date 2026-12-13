@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
         featureFileScanEnabled: { el: document.getElementById('featureFileScanSwitch'), group: 'assistance' },
         featureReceiptBatchEnabled: { el: document.getElementById('featureReceiptBatchSwitch'), group: 'assistance' },
         featurePdaRelayEnabled: { el: document.getElementById('featurePdaRelaySwitch'), group: 'assistance' },
+        featureCheckinSelectEnabled: { el: document.getElementById('featureCheckinSelectSwitch'), group: 'assistance', defaultOff: true },
         featureBgPrintEnabled: { el: document.getElementById('featureBgPrintSwitch'), group: 'assistance', defaultOff: true },
         featurePdaRelayItemsEnabled: { el: document.getElementById('featurePdaRelayItemsSwitch'), parent: '#featurePdaRelaySwitch', defaultOff: true }
     };

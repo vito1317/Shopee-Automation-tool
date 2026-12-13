@@ -136,7 +136,7 @@ const OFFSCREEN_PATH = 'vision/offscreen.html';
 const V3_FETCH_TIMEOUT_MS = 5000;
 const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
 const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
-const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session']);
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get']);
 let offscreenCreating = null;
 
 function errorText(err) {
@@ -299,6 +299,21 @@ const RELAY_CODE_RE = /^[A-Z0-9#-]{3,40}$/;
 async function handleRelay(request) {
     const cfg = await getV3Config();
     if (!cfg) return { ok: false, error: 'not_configured' };
+    const codes = list => (Array.isArray(list) ? list : []).slice(0, 60).map(c => String(c || '').toUpperCase()).filter(c => RELAY_CODE_RE.test(c));
+    if (request.type === 'pickup:save') {
+        const selected = codes(request.selected);
+        if (!selected.length) return { ok: false, error: 'empty' };
+        const cod = Number(request.selectedCod);
+        return v3Fetch(cfg, '/api/ext/pickup-selection', {
+            selected, unselected: codes(request.unselected),
+            selected_cod: Number.isInteger(cod) && cod >= 0 ? cod : null
+        });
+    }
+    if (request.type === 'pickup:get') {
+        const t = codes(request.trackings);
+        if (!t.length) return { ok: true, data: { selection: null } };
+        return v3Fetch(cfg, '/api/ext/pickup-selection?' + t.map(c => 't[]=' + encodeURIComponent(c)).join('&'));
+    }
     if (request.type === 'relay:take') {
         const after = Math.max(0, Math.floor(Number(request.after) || 0));
         // idle：不在取件頁，只回報在線。否則長輪詢：伺服器最多掛 12 秒，PDA 一送出就回來
@@ -344,7 +359,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         task = handleVisionAnalyze(request);
     } else if (request.type === 'v3:lookup') {
         task = handleV3Lookup(request);
-    } else if (request.type.startsWith('relay:')) {
+    } else if (request.type.startsWith('relay:') || request.type.startsWith('pickup:')) {
         if (!sender.tab) return false;
         task = handleRelay(request);
     } else {

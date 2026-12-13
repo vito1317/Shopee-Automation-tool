@@ -102,7 +102,73 @@
         return '';
     }
 
+    // ---- 客人在報到機勾選「這次不拿」的包裹：淡化、擋掃描 ----
+    let pickup = { key: '', unselected: new Set(), selectedCod: null, count: 0 };
+    const ROW_SEL = 'tr, .ssc-table-row, [class*="table-row"]';
+
+    function sayNow(text) {
+        try {
+            speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(text);
+            u.lang = 'zh-TW';
+            speechSynthesis.speak(u);
+        } catch (e) {}
+    }
+
+    function paintSkipped() {
+        if (!pickup.unselected.size) return;
+        for (const row of document.querySelectorAll(ROW_SEL)) {
+            if (row.querySelector(ROW_SEL)) continue; // 只處理最內層的列
+            const t = (row.textContent || '').toUpperCase();
+            const hit = [...pickup.unselected].some(code => t.includes(code));
+            if (hit && !row.dataset.spxSkipped) {
+                row.dataset.spxSkipped = '1';
+                row.style.opacity = '0.35';
+                row.style.textDecoration = 'line-through';
+                const badge = document.createElement('span');
+                badge.textContent = '客人這次不拿';
+                badge.dataset.spxSkipBadge = '1';
+                badge.style.cssText = 'display:inline-block;margin-left:6px;padding:2px 8px;border-radius:8px;background:#64748b;color:#fff;font-size:12px;font-weight:700;text-decoration:none;';
+                const cell = row.querySelector('td, .td-content, [class*="table-cell"]') || row;
+                cell.append(badge);
+            }
+        }
+    }
+
+    async function refreshPickup(key, trackings) {
+        if (key === pickup.key) { paintSkipped(); return; }
+        pickup = { key, unselected: new Set(), selectedCod: null, count: 0 };
+        const r = await send({ type: 'pickup:get', trackings });
+        const sel = r && r.ok && r.data && r.data.selection;
+        if (!sel || pickup.key !== key) return;
+        const here = new Set(trackings.map(t => String(t).toUpperCase()));
+        pickup.unselected = new Set((sel.unselected || []).filter(t => here.has(t)));
+        pickup.selectedCod = sel.selected_cod;
+        pickup.count = trackings.length - pickup.unselected.size;
+        if (pickup.unselected.size) {
+            paintSkipped();
+            const cod = Number(pickup.selectedCod);
+            sayNow(`客人這次只拿 ${pickup.count} 件，另外 ${pickup.unselected.size} 件不拿` + (cod > 0 ? `，應付 ${cod} 元` : ''));
+        }
+    }
+
+    // 店員手動刷到不拿的包裹：擋下來
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || !pickup.unselected.size) return;
+        const input = scanInput();
+        if (!input || e.target !== input) return;
+        const code = input.value.trim().toUpperCase();
+        if (code && pickup.unselected.has(code)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            input.value = '';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            sayNow('客人這次不拿這件');
+        }
+    }, true);
+
     async function enter(code) {
+        if (pickup.unselected.has(String(code).toUpperCase())) return { ok: false, message: '客人這次不拿這件' };
         const until = Date.now() + WAIT_INPUT_MS;
         let input = scanInput();
         while ((!input || input.disabled) && Date.now() < until) {
@@ -187,6 +253,7 @@
         }
         const key = taskKey(parcels.map(p => p.trackingNo));
         if (key !== lastSession.key) scanned.clear(); // 換客人
+        refreshPickup(key, parcels.map(p => String(p.trackingNo).toUpperCase())).catch(() => {});
         let items = new Map();
         if (showItems && typeof reader.readScsItems === 'function') {
             try { items = reader.readScsItems(document); } catch (e) { items = new Map(); }

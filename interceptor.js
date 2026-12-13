@@ -589,5 +589,27 @@
         return originalFetch(...args);
     };
 
-
+    // ---- 報到機：把 check_phone 的回應（只讀）交給擴充功能，讓客人勾選這次要拿的包裹 ----
+    const CHECK_PHONE_PART = '/collection/check_in/check_phone';
+    function emitCheckPhone(text) {
+        try { window.dispatchEvent(new CustomEvent('spx-ext-check-phone', { detail: String(text || '') })); } catch (e) {}
+    }
+    const xhrOpenForCheckin = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+        if (typeof url === 'string' && url.includes(CHECK_PHONE_PART)) {
+            this.addEventListener('load', function() {
+                if (this.status === 200) emitCheckPhone(this.responseText);
+            });
+        }
+        return xhrOpenForCheckin.apply(this, arguments);
+    };
+    const fetchForCheckin = window.fetch;
+    window.fetch = function(urlOrRequest) {
+        const p = fetchForCheckin.apply(this, arguments);
+        const url = typeof urlOrRequest === 'string' ? urlOrRequest : (urlOrRequest && urlOrRequest.url) || '';
+        if (url.includes(CHECK_PHONE_PART)) {
+            p.then(r => { if (r.ok) r.clone().text().then(emitCheckPhone).catch(() => {}); }).catch(() => {});
+        }
+        return p;
+    };
 })();
