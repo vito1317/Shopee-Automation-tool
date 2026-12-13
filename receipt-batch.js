@@ -78,7 +78,8 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                file_path: t.url,
+                // SPX 回的是相對路徑（/sp-api/templatedownload/...）；Turtle 只收 http(s):// 開頭 → 補上網域
+                file_path: new URL(t.url, location.origin).href,
                 device,
                 width: t.width,
                 height: t.height,
