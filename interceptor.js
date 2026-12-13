@@ -121,7 +121,7 @@
         if (!messageBox) {
             messageBox = document.createElement('div');
             messageBox.id = 'extension-custom-message';
-            document.body.appendChild(messageBox);
+            (document.body || document.documentElement).appendChild(messageBox);
         }
         
         const successIcon = `<svg viewBox="0 0 16 16" fill="#52c41a" width="24" class="ssc-message-icon" style="margin-right: 8px;"><path fill-rule="evenodd" d="M8 1a7 7 0 110 14A7 7 0 018 1zm3.15 4.93L7.1 9.98 4.85 7.73a.5.5 0 10-.7.71l2.6 2.6c.19.2.5.2.7 0l4.4-4.4a.5.5 0 00-.7-.71z"></path></svg>`;
@@ -167,7 +167,15 @@
             }
         }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    // interceptor 會在頁面很早的時候注入，那時 <body> 可能還不存在：先等它出現再監看
+    function observeBodyWhenReady() {
+        if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+        } else {
+            document.addEventListener('DOMContentLoaded', observeBodyWhenReady, { once: true });
+        }
+    }
+    observeBodyWhenReady();
 
     async function getFeatureStateAsync() {
         const data = document.documentElement.dataset.extensionFeatures;
