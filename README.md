@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.43.0
+# 蝦皮自動化工具 v6.43.1
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.43.0-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.43.1-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.43.1 更新說明
+
+- 背景列印：伺服器很快空手回應時會先等 3 秒再問；被限流或被防火牆擋（429／403）時等 30 秒，避免整間門市的連線被擋。
 
 ## 🆕 v6.43.0 更新說明（移植功能合併）
 

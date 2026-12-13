@@ -530,10 +530,15 @@ async function bgPrintLoop() {
             if (await printStationTabOpen(cfg)) { await sleep(5000); continue; }
             const station = await bgPrintStationName();
             // 回報這台的印表機清單，v3 列印站頁面才能替這台選印表機
+            const askedAt = Date.now();
             const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15, printers: turtle.printers.filter(Boolean).slice(0, 40) }, 20000);
-            if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
+            // 被限流（429）或被防火牆擋（403）時等久一點，避免整間門市的連線一起被擋
+            if (!r.ok) { await sleep(r.error === 'rate_limited' || r.error === 'http_403' ? 30000 : 3000); continue; }
+            const jobs = (r.data && r.data.jobs) || [];
+            // 伺服器應該等到有工作或 15 秒才回；很快就空手回來時先等一下再問
+            if (!jobs.length && Date.now() - askedAt < 3000) { await sleep(3000); continue; }
             const v3Printers = (r.data && r.data.printers) || {};
-            for (const job of (r.data && r.data.jobs) || []) {
+            for (const job of jobs) {
                 const res = await bgPrintJob(job, turtle.printers, v3Printers);
                 if (!res.ok) turtleCheckedAt = 0; // 失敗就重新檢查 Turtle
                 await v3Fetch(cfg, '/api/ext/print/jobs/' + Number(job.id) + '/report', { station, ok: res.ok, error: res.ok ? null : String(res.message || '').slice(0, 250) });
