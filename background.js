@@ -404,19 +404,20 @@ async function turtleOnline() {
     }
 }
 
-async function bgPrintJob(job, localPrinters) {
+async function bgPrintJob(job, localPrinters, v3Printers) {
     const p = (job && job.payload) || {};
-    // 收據與 TO／CT 標籤可各選一台印表機（插件設定頁）；沒選才用 SPX 印表機設定
+    // 收據與 TO／CT 標籤各一台：優先用 v3 列印站頁面替這台設定的，其次插件設定頁，都沒選才用 SPX 印表機設定
     const { bgPrintReceiptPrinter, bgPrintLabelPrinter } = await chrome.storage.local.get(['bgPrintReceiptPrinter', 'bgPrintLabelPrinter']);
     const label = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) || /^(TO|CT|箱單)/.test(String(job.title || ''));
-    const chosen = label ? bgPrintLabelPrinter : bgPrintReceiptPrinter;
+    const fromV3 = (v3Printers && (label ? v3Printers.label : v3Printers.receipt)) || '';
+    const chosen = fromV3 || (label ? bgPrintLabelPrinter : bgPrintReceiptPrinter);
     // 依序：這台選的印表機 → SPX 印表機設定；這台電腦沒有的一律跳過。都沒有就不印，避免印到另一台
     // 拿不到這台的印表機清單時，只信任這台自己選的印表機（SPX 設定可能是別台電腦的）
     const list = Array.isArray(localPrinters) ? localPrinters.filter(Boolean) : [];
     const usable = name => !!name && (list.length ? list.includes(name) : name === chosen);
     const device = [chosen, p.device].find(usable);
     if (!device) {
-        return { ok: false, message: `這台背景列印站沒有設定${label ? 'TO／CT 標籤' : '收據'}印表機，請到插件設定選好後再重印` };
+        return { ok: false, message: `這台背景列印站沒有設定${label ? 'TO／CT 標籤' : '收據'}印表機，請到 v3「列印站」頁面替這台選好後再重印` };
     }
     const copies = Number(p.copies) || 1;
     try {
@@ -432,7 +433,7 @@ async function bgPrintJob(job, localPrinters) {
         const ok = !!j && j.retcode === 0;
         let message = (j && j.message) || (ok ? '' : 'Turtle 錯誤');
         if (!ok && /can ?not found device/i.test(message)) {
-            message = `這台電腦找不到印表機「${device}」，請到插件設定的「背景列印」選這台的${label ? 'TO／CT 標籤' : '收據'}印表機後再重印`;
+            message = `這台電腦找不到印表機「${device}」，請到 v3「列印站」頁面替這台選${label ? 'TO／CT 標籤' : '收據'}印表機後再重印`;
         }
         return { ok, message };
     } catch (e) {
@@ -486,10 +487,12 @@ async function bgPrintLoop() {
             // 這台電腦已經開著 v3 列印站網頁：讓網頁印，背景暫停（避免同一台電腦出現兩個列印站）
             if (await printStationTabOpen(cfg)) { await sleep(5000); continue; }
             const station = await bgPrintStationName();
-            const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15 }, 20000);
+            // 回報這台的印表機清單，v3 列印站頁面才能替這台選印表機
+            const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15, printers: turtle.printers.filter(Boolean).slice(0, 40) }, 20000);
             if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
+            const v3Printers = (r.data && r.data.printers) || {};
             for (const job of (r.data && r.data.jobs) || []) {
-                const res = await bgPrintJob(job, turtle.printers);
+                const res = await bgPrintJob(job, turtle.printers, v3Printers);
                 if (!res.ok) turtleCheckedAt = 0; // 失敗就重新檢查 Turtle
                 await v3Fetch(cfg, '/api/ext/print/jobs/' + Number(job.id) + '/report', { station, ok: res.ok, error: res.ok ? null : String(res.message || '').slice(0, 250) });
             }

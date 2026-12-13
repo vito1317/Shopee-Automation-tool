@@ -282,3 +282,14 @@ input:checked + .slider:before {
 
 .v3-status.ok { color: #047857; }
 .v3-status.error { color: #b91c1c; }
+
+.options-button {
+    width: 100%;
+    margin-top: 12px;
+    padding: 8px;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    background: #fff;
+    font-size: 0.9em;
+    cursor: pointer;
+}

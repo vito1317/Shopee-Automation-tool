@@ -8,7 +8,7 @@
 <body>
 
     <div class="header">
-        <h3>蝦皮自動化工具 <span id="extVersion">v6.41.5</span></h3>
+        <h3>蝦皮自動化工具 <span id="extVersion">v6.42.0</span></h3>
         <div class="master-control">
             <label class="switch">
                 <input type="checkbox" id="masterSwitch">
@@ -169,16 +169,8 @@
                         <button type="button" id="previewCheckinSelectBtn">預覽</button>
                     </div>
                     <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">背景列印站（不用開列印站網頁，需 v3 連線＋Turtle）</span>
+                        <span class="setting-label">背景列印站（不用開列印站網頁，需 v3 連線＋Turtle；印表機在 v3「列印站」頁面設定）</span>
                         <label class="switch"><input type="checkbox" id="featureBgPrintSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureBgPrintSwitch">
-                        <span class="setting-label">收據印表機</span>
-                        <select id="bgPrintReceiptPrinter"><option value="">不設定（依 SPX 設定）</option></select>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureBgPrintSwitch">
-                        <span class="setting-label">TO／CT 標籤印表機</span>
-                        <select id="bgPrintLabelPrinter"><option value="">不設定（依 SPX 設定）</option></select>
                     </div>
                     <div class="setting" data-parent-group="assistance">
                         <span class="setting-label">賣家寄件收據批次列印</span>
@@ -187,28 +179,7 @@
                 </div>
             </div>
 
-            <div class="feature-card">
-                <div class="feature-card__header">
-                    <span class="feature-card__icon">🔗</span>
-                    <span class="feature-card__title">v3 連線</span>
-                </div>
-                <div class="feature-card__body collapsed">
-                    <p class="v3-hint">包裹外觀播報找不到 SPX 包裹照片時，用物流單號向自家 v3 查詢店內拍照的結果；PDA 刷取／報到同步也走這個連線（只送物流單號與櫃位）。</p>
-                    <label class="v3-field">
-                        <span>v3 網址</span>
-                        <input type="url" id="v3BaseUrlInput" placeholder="https://v3.example.com" autocomplete="off" spellcheck="false">
-                    </label>
-                    <label class="v3-field">
-                        <span>連線金鑰</span>
-                        <input type="password" id="v3TokenInput" placeholder="spx_…" autocomplete="off" spellcheck="false">
-                    </label>
-                    <div class="v3-actions">
-                        <button type="button" id="v3TestButton">測試連線</button>
-                        <button type="button" id="v3ClearButton" class="v3-secondary">清除</button>
-                    </div>
-                    <div id="v3Status" class="v3-status"></div>
-                </div>
-            </div>
+            <button type="button" id="openOptionsBtn" class="options-button">⚙️ 設定（v3 連線）</button>
         </div>
     </div>
 

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>蝦皮自動化工具 設定</title>
+    <link rel="stylesheet" href="style.css">
+    <style>body { width: auto; max-width: 520px; margin: 24px auto; }</style>
+</head>
+<body>
+    <h2>蝦皮自動化工具 設定</h2>
+            <div class="feature-card">
+                <div class="feature-card__header">
+                    <span class="feature-card__icon">🔗</span>
+                    <span class="feature-card__title">v3 連線</span>
+                </div>
+                <div class="feature-card__body">
+                    <p class="v3-hint">包裹外觀播報找不到 SPX 包裹照片時，用物流單號向自家 v3 查詢店內拍照的結果；PDA 刷取／報到同步也走這個連線（只送物流單號與櫃位）。</p>
+                    <label class="v3-field">
+                        <span>v3 網址</span>
+                        <input type="url" id="v3BaseUrlInput" placeholder="https://v3.example.com" autocomplete="off" spellcheck="false">
+                    </label>
+                    <label class="v3-field">
+                        <span>連線金鑰</span>
+                        <input type="password" id="v3TokenInput" placeholder="spx_…" autocomplete="off" spellcheck="false">
+                    </label>
+                    <div class="v3-actions">
+                        <button type="button" id="v3TestButton">測試連線</button>
+                        <button type="button" id="v3ClearButton" class="v3-secondary">清除</button>
+                    </div>
+                    <div id="v3Status" class="v3-status"></div>
+                </div>
+            </div>
+    <script src="options.js"></script>
+</body>
+</html>
