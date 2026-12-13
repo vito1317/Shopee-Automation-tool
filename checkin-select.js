@@ -162,12 +162,16 @@
         bump();
     }
 
+    // 排查用：只記數量，不記電話、姓名、單號
+    const log = (...a) => { try { console.info('[報到選件]', ...a); } catch (e) {} };
+
     window.addEventListener('spx-ext-check-phone', async e => {
-        if (!enabled) return;
+        if (!enabled) { log('收到報到資料，但「報到機：讓客人勾選」開關沒開'); return; }
         let j;
-        try { j = JSON.parse(e.detail); } catch (err) { return; }
-        if (!j || j.retcode !== 0 || !j.data) return;
+        try { j = JSON.parse(e.detail); } catch (err) { log('報到資料不是 JSON'); return; }
+        if (!j || j.retcode !== 0 || !j.data) { log('蝦皮回應 retcode', j && j.retcode); return; }
         const list = Array.isArray(j.data.check_in_list) ? j.data.check_in_list : [];
+        log('收件人數', list.length, '欄位', Object.keys(j.data).join(','));
         if (!list.length) return;
         const key = list.map(r => (r.check_in_order_list || []).map(o => o && o.co_num).join(',')).join('|');
         if (key === lastPhoneKey && overlay) return;
@@ -176,6 +180,8 @@
         for (const r of list.slice(0, 5)) {
             try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
         }
+        log('查到包裹數', groups.map(g => g.parcels.length).join('+'), '（兩件以上才會跳出勾選）');
         show(groups);
     });
+    log('已載入，開關', enabled ? '開' : '（讀取中）');
 })();
