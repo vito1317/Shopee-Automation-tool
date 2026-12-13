@@ -13,6 +13,7 @@ document.addEventListener('DOMContentLoaded', () => {
         featureTTSAppearanceEnabled: { el: document.getElementById('featureTTSAppearanceSwitch'), parent: '#featureTTSSwitch', defaultOff: true },
         featureTTSCabinetCountEnabled: { el: document.getElementById('featureTTSCabinetCountSwitch'), parent: '#featureTTSSwitch' },
         featureTTSRecycleSlipEnabled: { el: document.getElementById('featureTTSRecycleSlipSwitch'), parent: '#featureTTSSwitch' },
+        featureTTSIdSignEnabled: { el: document.getElementById('featureTTSIdSignSwitch'), parent: '#featureTTSSwitch' },
         featureNextDayEnabled: { el: document.getElementById('featureNextDaySwitch'), group: 'packing' },
         featureNextDayAutoStartEnabled: { el: document.getElementById('featureNextDayAutoStartSwitch'), parent: '#featureNextDaySwitch' },
         featureOneItemPerBoxEnabled: { el: document.getElementById('featureOneItemPerBoxSwitch'), parent: '#featureNextDaySwitch' },

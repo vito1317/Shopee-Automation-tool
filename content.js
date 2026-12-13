@@ -83,6 +83,7 @@ window.addEventListener('DOMContentLoaded', () => {
         featureTTSAppearanceEnabled: false,
         featureTTSCabinetCountEnabled: true,
         featureTTSRecycleSlipEnabled: true,
+        featureTTSIdSignEnabled: true,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
         featureNextDayNDDModeEnabled: false,
@@ -790,6 +791,25 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 
     const RECYCLE_SLIP_PHRASE = '號碼單請放入回收籃';
+    const ID_SIGN_PHRASE = '請出示證件並簽名';
+    const ID_STATUS_SETTLE_MS = 1500;    // 狀態要穩定這麼久才提醒（店員可能正在輸入驗證碼）
+    let idStatus = null;
+    let idStatusSince = 0;
+
+    // 要看證件時提醒簽名，每筆結帳一次
+    function takeIdSignReminder(status) {
+        if (status !== idStatus) {
+            idStatus = status;
+            idStatusSince = Date.now();
+            // 1.5 秒後再看一次，不用等下一輪 4 秒的輪詢
+            if (status === 'need-verify-id') setTimeout(() => { if (ttsActive()) processAndSpeakCheckoutData(); }, ID_STATUS_SETTLE_MS + 50);
+        }
+        if (featureStates.featureTTSIdSignEnabled === false) return [];
+        if (status !== 'need-verify-id' || Date.now() - idStatusSince < ID_STATUS_SETTLE_MS) return [];
+        if (spokenPhrasesThisSession.has(ID_SIGN_PHRASE)) return [];
+        spokenPhrasesThisSession.add(ID_SIGN_PHRASE);
+        return [ID_SIGN_PHRASE];
+    }
 
     // 每筆結帳只提醒一次，接在這筆第一次播報的最後（換下一筆時 spokenPhrasesThisSession 會清空）
     function takeRecycleReminder() {
@@ -1012,10 +1032,13 @@ window.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        if (itemsToSpeakInOrder.length > 0) {
+        // 證件提醒可以單獨播：狀態穩定下來時，這一輪可能沒有其他要唸的
+        const idItems = featureStates.featureTTSLocationEnabled ? takeIdSignReminder(data.idVerification) : [];
+        if (itemsToSpeakInOrder.length > 0 || idItems.length > 0) {
             // 補唸放在最後，不延後金額
             itemsToSpeakInOrder.push(...takeFollowUps());
-            itemsToSpeakInOrder.push(...takeRecycleReminder());
+            itemsToSpeakInOrder.push(...idItems);
+            if (itemsToSpeakInOrder.length > idItems.length) itemsToSpeakInOrder.push(...takeRecycleReminder());
             speakTextArray(itemsToSpeakInOrder);
         }
     }

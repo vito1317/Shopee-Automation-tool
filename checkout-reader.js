@@ -111,6 +111,15 @@
         return n !== null && n >= 0 ? n : null;
     }
 
+    // 身分驗證狀態：SPX 在結帳頁寫成 class「id-verification--狀態」。
+    // need-verify-id = 有非貨到付款（零元）包裹且沒有輸入驗證碼，要看證件。
+    function readIdVerification(root) {
+        const el = root.querySelector('[class*="id-verification--"]');
+        if (!el) return null;
+        const m = String(el.className).match(/id-verification--([a-z-]+)/);
+        return m ? m[1] : null;
+    }
+
     function read(root) {
         root = root || document;
         return {
@@ -119,6 +128,7 @@
             total: readTotal(root),
             cashInput: readCashInput(root),
             change: readChange(root),
+            idVerification: readIdVerification(root),
         };
     }
 
