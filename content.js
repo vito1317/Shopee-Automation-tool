@@ -80,6 +80,7 @@ window.addEventListener('DOMContentLoaded', () => {
         featureTTSEnabled: false,
         featureTTSLocationEnabled: false,
         featureTTSAmountEnabled: false,
+        featureTTSAppearanceEnabled: false,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
         featureNextDayNDDModeEnabled: false,
@@ -180,6 +181,19 @@ window.addEventListener('DOMContentLoaded', () => {
     let checkoutDataProcessingIntervalId = null;
     let spokenPhrasesThisSession = new Set();
 
+    // 包裹外觀播報的狀態。appearanceCache 整個頁面共用（依物流單號），其餘每筆取件任務重設。
+    const appearanceCache = new Map();   // trackingNo -> { done, phrase, source, weak, photoUrl, photoTries }
+    let parcelCabinet = new Map();       // trackingNo -> 櫃位（A-01 格式）
+    let announcedCabinets = new Set();   // 已唸過的櫃位
+    let spokenAppearance = new Set();    // `${櫃位}|${外觀}` 已唸過
+    let heldCabinets = null;             // 等外觀中的櫃位 { cabinets, lastThree, timer }
+    let pendingFollowUps = [];           // 補唸「B3 是黑色塑膠袋」{ text, at }
+    let followUpTimer = null;
+    let v3Queue = new Map();             // trackingNo -> [resolve]，同一輪合併成一次查詢
+    let v3FlushTimer = null;
+    let ttsChainsActive = 0;
+    let ttsLastActivity = 0;
+
     function checkUrlAndResetStates(newUrl, isInitialLoad = false) {
         manageTTSFeature();
         let needsCheckoutActionReset = false;
@@ -198,6 +212,7 @@ window.addEventListener('DOMContentLoaded', () => {
         // 換到下一筆取件任務：清掉已播報紀錄，下一位客人同樣的櫃位或金額才會再唸。
         if (previousUrlWasTarget && isOnTargetUrl && newUrl !== currentUrl) {
             spokenPhrasesThisSession.clear();
+            resetAppearanceTask();
         }
         currentUrl = newUrl;
     }
@@ -501,6 +516,7 @@ window.addEventListener('DOMContentLoaded', () => {
     function startCheckoutDataProcessingAndTTS() {
         if (checkoutDataProcessingIntervalId === null) {
             spokenPhrasesThisSession.clear();
+            resetAppearanceTask();
             setTimeout(processAndSpeakCheckoutData, 1500);
             checkoutDataProcessingIntervalId = setInterval(processAndSpeakCheckoutData, 4000);
         }
@@ -515,6 +531,7 @@ window.addEventListener('DOMContentLoaded', () => {
             speechSynthesis.cancel();
         }
         spokenPhrasesThisSession.clear();
+        resetAppearanceTask();
     }
 
     function manageTTSFeature() {
@@ -541,11 +558,339 @@ window.addEventListener('DOMContentLoaded', () => {
         cashInputTimer = setTimeout(processAndSpeakCheckoutData, CASH_INPUT_SETTLE_MS);
     }, true);
 
+    // ---- 包裹外觀播報：SPX「包裹照片」在本機用 CNN 分析，沒有照片時查自家 v3 ----
+    const APPEARANCE_HOLD_MS = 1500;      // 櫃位最多等外觀這麼久；之後到的改成補唸
+    const VISION_TIMEOUT_MS = 3000;
+    const VISION_LATE_MS = 15000;         // 第一次載入模型較慢，逾時後仍接受晚到的結果
+    const V3_TIMEOUT_MS = 2000;
+    const APPEARANCE_CACHE_MAX = 300;
+    const FOLLOW_UP_MAX_WAIT_MS = 30000;
+    const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+    const MAX_PHOTO_TRIES = 3;            // 同一單號最多分析幾張不同的照片
+
+    function appearanceEnabled() {
+        return !!(featureStates.masterEnabled && featureStates.featureTTSEnabled &&
+            featureStates.featureTTSLocationEnabled && featureStates.featureTTSAppearanceEnabled);
+    }
+
+    function ttsActive() {
+        return checkoutDataProcessingIntervalId !== null && featureStates.masterEnabled &&
+            featureStates.featureTTSEnabled && window.location.href.startsWith(CHECKOUT_TARGET_URL);
+    }
+
+    function resetAppearanceTask() {
+        parcelCabinet = new Map();
+        announcedCabinets = new Set();
+        spokenAppearance = new Set();
+        if (heldCabinets) clearTimeout(heldCabinets.timer);
+        heldCabinets = null;
+        pendingFollowUps = [];
+        clearTimeout(followUpTimer);
+        followUpTimer = null;
+        // 沒查到外觀、或只有不確定的照片結果的單號，下次再試（例如剛設定好 v3、v3 剛補拍）
+        for (const [trackingNo, entry] of appearanceCache) {
+            if (entry.done && (!entry.phrase || entry.weak)) appearanceCache.delete(trackingNo);
+        }
+    }
+
+    // 擴充功能被重新載入後 chrome.runtime 會失效；這裡一律不丟例外，只回傳 {ok:false}。
+    function sendRuntimeMessage(message, timeoutMs) {
+        return new Promise(resolve => {
+            let settled = false;
+            let timer = null;
+            const finish = value => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(value);
+            };
+            timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), timeoutMs);
+            try {
+                if (!chrome.runtime || !chrome.runtime.id) {
+                    finish({ ok: false, error: 'context_invalidated' });
+                    return;
+                }
+                chrome.runtime.sendMessage(message, response => {
+                    let lastError = null;
+                    try { lastError = chrome.runtime.lastError; } catch (e) { lastError = e; }
+                    finish(lastError ? { ok: false, error: String(lastError.message || lastError) } : (response || { ok: false, error: 'no_response' }));
+                });
+            } catch (e) {
+                finish({ ok: false, error: 'context_invalidated' });
+            }
+        });
+    }
+
+    function delay(ms, value) {
+        return new Promise(resolve => setTimeout(() => resolve(value), ms));
+    }
+
+    function cleanPhrase(raw) {
+        return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 30);
+    }
+
+    function visionPhrase(response) {
+        return response && response.ok && response.result ? cleanPhrase(response.result.phrase) : '';
+    }
+
+    // 有認出包裝種類才算確定；只有顏色（「灰色包裹」）可能是佔位圖或其他圖片
+    function visionConfident(response) {
+        return !!(response && response.ok && response.result && response.result.packaging);
+    }
+
+    // 頁面自己產生的 blob: 網址只有本頁讀得到，先轉成 data URL 再交給背景分析。
+    async function visionMessageFor(photoUrl) {
+        if (/^data:/i.test(photoUrl)) return { type: 'vision:analyze', dataUrl: photoUrl };
+        if (!/^blob:/i.test(photoUrl)) return { type: 'vision:analyze', url: photoUrl };
+        try {
+            const blob = await (await fetch(photoUrl)).blob();
+            if (!blob.size || blob.size > MAX_PHOTO_BYTES) return null;
+            const dataUrl = await new Promise((resolve, reject) => {
+                const fr = new FileReader();
+                fr.onload = () => resolve(fr.result);
+                fr.onerror = () => reject(fr.error);
+                fr.readAsDataURL(blob);
+            });
+            return { type: 'vision:analyze', dataUrl };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function lookupV3(trackingNo) {
+        return new Promise(resolve => {
+            const waiters = v3Queue.get(trackingNo) || [];
+            waiters.push(resolve);
+            v3Queue.set(trackingNo, waiters);
+            if (!v3FlushTimer) v3FlushTimer = setTimeout(flushV3Queue, 0);
+        });
+    }
+
+    function flushV3Queue() {
+        v3FlushTimer = null;
+        const batch = v3Queue;
+        v3Queue = new Map();
+        const trackingNos = [...batch.keys()];
+        for (let i = 0; i < trackingNos.length; i += 50) {
+            const chunk = trackingNos.slice(i, i + 50);
+            sendRuntimeMessage({ type: 'v3:lookup', tns: chunk }, V3_TIMEOUT_MS).then(response => {
+                const looks = response && response.ok && response.looks ? response.looks : {};
+                chunk.forEach(tn => {
+                    const phrase = looks[tn] ? cleanPhrase(looks[tn].phrase) : '';
+                    batch.get(tn).forEach(resolve => resolve(phrase));
+                });
+            });
+        }
+    }
+
+    // 先用 SPX 的包裹照片；沒有照片、分析不出來、或結果不確定（沒認出包裝）時查 v3，v3 有就用 v3。
+    async function resolveAppearance(trackingNo, photoUrl) {
+        let lateVision = null;
+        let weakPhrase = '';
+        if (photoUrl) {
+            const message = await visionMessageFor(photoUrl);
+            if (message) {
+                const full = sendRuntimeMessage(message, VISION_LATE_MS);
+                const first = await Promise.race([full, delay(VISION_TIMEOUT_MS, null)]);
+                const phrase = visionPhrase(first);
+                if (phrase && visionConfident(first)) return { phrase, source: 'spx', weak: false };
+                weakPhrase = phrase;
+                if (first === null) lateVision = full;
+            }
+        }
+        const fromV3 = await lookupV3(trackingNo);
+        if (fromV3) return { phrase: fromV3, source: 'v3', weak: false };
+        if (lateVision) {
+            const late = await lateVision;
+            const phrase = visionPhrase(late);
+            if (phrase) return { phrase, source: 'spx', weak: !visionConfident(late) };
+        }
+        if (weakPhrase) return { phrase: weakPhrase, source: 'spx', weak: true };
+        return { phrase: '', source: null, weak: false };
+    }
+
+    function trimAppearanceCache() {
+        if (appearanceCache.size <= APPEARANCE_CACHE_MAX) return;
+        for (const [trackingNo, entry] of appearanceCache) {
+            if (appearanceCache.size <= APPEARANCE_CACHE_MAX) break;
+            if (entry.done && !parcelCabinet.has(trackingNo)) appearanceCache.delete(trackingNo);
+        }
+    }
+
+    function startAppearanceLookup(trackingNo, photoUrl, entry) {
+        entry.done = false;
+        if (photoUrl) {
+            entry.photoUrl = photoUrl;
+            entry.photoTries += 1;
+        }
+        resolveAppearance(trackingNo, photoUrl).then(result => {
+            entry.phrase = result.phrase;
+            entry.source = result.source;
+            entry.weak = result.weak;
+        }, () => {}).then(() => {
+            entry.done = true;
+            onAppearanceSettled(trackingNo);
+        });
+    }
+
+    function trackParcels(parcels) {
+        parcels.forEach(parcel => {
+            const trackingNo = parcel.trackingNo;
+            if (!trackingNo) return;
+            if (parcel.cabinet) parcelCabinet.set(trackingNo, parcel.cabinet);
+            let entry = appearanceCache.get(trackingNo);
+            if (!entry) {
+                entry = { done: false, phrase: '', source: null, weak: false, photoUrl: '', photoTries: 0 };
+                appearanceCache.set(trackingNo, entry);
+                startAppearanceLookup(trackingNo, parcel.photoUrl, entry);
+                trimAppearanceCache();
+            } else if (entry.done && entry.source !== 'v3' &&
+                parcel.photoUrl && parcel.photoUrl !== entry.photoUrl && entry.photoTries < MAX_PHOTO_TRIES) {
+                // 照片晚一步載入、或換成另一張（佔位圖換成真照片）：用新照片再試一次
+                startAppearanceLookup(trackingNo, parcel.photoUrl, entry);
+            }
+        });
+    }
+
+    function parcelsIn(cabinet) {
+        const list = [];
+        parcelCabinet.forEach((cab, trackingNo) => {
+            if (cab === cabinet) list.push(trackingNo);
+        });
+        return list;
+    }
+
+    function cabinetPhrases(cabinet) {
+        const phrases = [];
+        parcelsIn(cabinet).forEach(trackingNo => {
+            const entry = appearanceCache.get(trackingNo);
+            if (entry && entry.done && entry.phrase && !phrases.includes(entry.phrase)) phrases.push(entry.phrase);
+        });
+        return phrases;
+    }
+
+    function hasPendingAppearance(cabinets) {
+        return cabinets.some(cabinet => parcelsIn(cabinet).some(trackingNo => {
+            const entry = appearanceCache.get(trackingNo);
+            return entry && !entry.done;
+        }));
+    }
+
+    // 取出這個櫃位還沒唸過的外觀，並記成已唸。
+    function takeUnspokenPhrases(cabinet) {
+        const phrases = cabinetPhrases(cabinet).filter(p => !spokenAppearance.has(cabinet + '|' + p));
+        phrases.forEach(p => spokenAppearance.add(cabinet + '|' + p));
+        return phrases;
+    }
+
+    function formatCabinet(text) {
+        return text.replace(/([A-Za-z])-(\d{2})/, (match, p1, p2) => `${p1}${parseInt(p2, 10)}`);
+    }
+
+    // 第一個櫃位前面加「櫃位」；開啟外觀播報時接在櫃位後面，例如「櫃位 B3 黑色塑膠袋」。
+    function cabinetAnnouncements(cabinets) {
+        const withAppearance = appearanceEnabled();
+        return cabinets.map((cabinet, index) => {
+            let line = formatCabinet(cabinet);
+            if (index === 0) line = "櫃位 " + line;
+            if (withAppearance) {
+                const phrases = takeUnspokenPhrases(cabinet);
+                if (phrases.length > 0) line += ' ' + phrases.join('、');
+            }
+            announcedCabinets.add(cabinet);
+            return line;
+        });
+    }
+
+    function holdCabinets(cabinets, lastThree) {
+        heldCabinets = {
+            cabinets: cabinets.slice(),
+            lastThree: lastThree.slice(),
+            timer: setTimeout(releaseHeldCabinets, APPEARANCE_HOLD_MS),
+        };
+    }
+
+    function takeHeldItems() {
+        if (!heldCabinets) return [];
+        const { cabinets, lastThree, timer } = heldCabinets;
+        clearTimeout(timer);
+        heldCabinets = null;
+        return [...cabinetAnnouncements(cabinets), ...lastThree];
+    }
+
+    function releaseHeldCabinets() {
+        if (!heldCabinets) return;
+        if (!ttsActive() || !featureStates.featureTTSLocationEnabled) {
+            clearTimeout(heldCabinets.timer);
+            heldCabinets = null;
+            return;
+        }
+        const items = takeHeldItems();
+        items.push(...takeFollowUps());
+        if (items.length > 0) speakTextArray(items);
+    }
+
+    function onAppearanceSettled(trackingNo) {
+        if (!appearanceEnabled() || !ttsActive()) return;
+        const cabinet = parcelCabinet.get(trackingNo);
+        if (!cabinet) return;
+        if (heldCabinets && heldCabinets.cabinets.includes(cabinet)) {
+            if (!hasPendingAppearance(heldCabinets.cabinets)) releaseHeldCabinets();
+            return;
+        }
+        if (!announcedCabinets.has(cabinet)) return;
+        const phrases = takeUnspokenPhrases(cabinet);
+        if (phrases.length === 0) return;
+        pendingFollowUps.push({ text: `${formatCabinet(cabinet)} 是${phrases.join('、')}`, at: Date.now() });
+        scheduleFollowUps(0);
+    }
+
+    function takeFollowUps() {
+        const now = Date.now();
+        const texts = pendingFollowUps.filter(f => now - f.at <= FOLLOW_UP_MAX_WAIT_MS).map(f => f.text);
+        pendingFollowUps = [];
+        clearTimeout(followUpTimer);
+        followUpTimer = null;
+        return texts;
+    }
+
+    function scheduleFollowUps(ms) {
+        if (!followUpTimer) followUpTimer = setTimeout(speakFollowUpsWhenIdle, ms);
+    }
+
+    // 補唸只在語音空檔播出，不打斷正在唸的櫃位或金額。
+    function speakFollowUpsWhenIdle() {
+        followUpTimer = null;
+        if (pendingFollowUps.length === 0) return;
+        if (!ttsActive() || !appearanceEnabled()) {
+            pendingFollowUps = [];
+            return;
+        }
+        if (heldCabinets || ttsBusy()) {
+            scheduleFollowUps(700);
+            return;
+        }
+        const texts = takeFollowUps();
+        if (texts.length > 0) speakTextArray(texts);
+    }
+
+    function ttsBusy() {
+        if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) return true;
+        return ttsChainsActive > 0 && Date.now() - ttsLastActivity < 10000;
+    }
+
     // 只靠 class 名稱、欄位標籤和內容格式抓資料（見 checkout-reader.js），不用 Vue 的 data-v 雜湊。
     function processAndSpeakCheckoutData() {
         const reader = window.SpxCheckoutReader;
         if (!reader) return;
         const data = reader.read(document);
+
+        const withAppearance = appearanceEnabled() && typeof reader.readParcels === 'function';
+        if (withAppearance) {
+            try {
+                trackParcels(reader.readParcels(document));
+            } catch (e) {}
+        }
 
         const newFormattedTexts = [];
         data.cabinets.forEach(text => {
@@ -586,23 +931,26 @@ window.addEventListener('DOMContentLoaded', () => {
         }
 
         const itemsToSpeakInOrder = [];
+        const hasNewAmounts = !!featureStates.featureTTSAmountEnabled &&
+            (newTotalCollectionValues.length > 0 || newChangeAmountsToSpeak.length > 0);
 
         if (featureStates.featureTTSLocationEnabled) {
-            if (newFormattedTexts.length > 0) {
-                const formattedCabinetCodes = newFormattedTexts.map(text => {
-                    return text.replace(/([A-Za-z])-(\d{2})/, (match, p1, p2) => {
-                        return `${p1}${parseInt(p2, 10)}`;
-                    });
-                });
-
-                if (formattedCabinetCodes.length > 0) {
-                    itemsToSpeakInOrder.push("櫃位 " + formattedCabinetCodes[0]);
-                    itemsToSpeakInOrder.push(...formattedCabinetCodes.slice(1));
+            if (heldCabinets) {
+                // 前一輪還在等外觀的櫃位：有金額要唸或外觀都到了就一起唸，順序和原本一樣（櫃位在前）
+                heldCabinets.cabinets.push(...newFormattedTexts);
+                heldCabinets.lastThree.push(...newLastThreeDigits);
+                if (hasNewAmounts || !withAppearance || !hasPendingAppearance(heldCabinets.cabinets)) {
+                    itemsToSpeakInOrder.push(...takeHeldItems());
                 }
-            }
-
-            if (newLastThreeDigits.length > 0) {
-                itemsToSpeakInOrder.push(...newLastThreeDigits);
+            } else if (withAppearance && newFormattedTexts.length > 0 && !hasNewAmounts && hasPendingAppearance(newFormattedTexts)) {
+                holdCabinets(newFormattedTexts, newLastThreeDigits);
+            } else {
+                if (newFormattedTexts.length > 0) {
+                    itemsToSpeakInOrder.push(...cabinetAnnouncements(newFormattedTexts));
+                }
+                if (newLastThreeDigits.length > 0) {
+                    itemsToSpeakInOrder.push(...newLastThreeDigits);
+                }
             }
         }
 
@@ -616,6 +964,8 @@ window.addEventListener('DOMContentLoaded', () => {
         }
 
         if (itemsToSpeakInOrder.length > 0) {
+            // 補唸放在最後，不延後金額
+            itemsToSpeakInOrder.push(...takeFollowUps());
             speakTextArray(itemsToSpeakInOrder);
         }
     }
@@ -628,7 +978,18 @@ window.addEventListener('DOMContentLoaded', () => {
         speechSynthesis.cancel();
 
         let currentIndex = 0;
+        let chainFinished = false;
+        ttsChainsActive++;
+        ttsLastActivity = Date.now();
         function speakNext() {
+            ttsLastActivity = Date.now();
+            if (currentIndex >= items.length) {
+                if (!chainFinished) {
+                    chainFinished = true;
+                    ttsChainsActive = Math.max(0, ttsChainsActive - 1);
+                }
+                return;
+            }
             if (currentIndex < items.length) {
                 let textToSpeak = items[currentIndex];
 
@@ -647,6 +1008,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
                 if (textToSpeak.startsWith("櫃位 ")) {
                     textToSpeak = textToSpeak.replace(/D/g, '豬');
+                } else if (/^D\d+ 是/.test(textToSpeak)) {
+                    // 外觀補唸「D5 是…」
+                    textToSpeak = textToSpeak.replace(/^D/, '豬');
                 }
 
                 const utterance = new SpeechSynthesisUtterance(textToSpeak);

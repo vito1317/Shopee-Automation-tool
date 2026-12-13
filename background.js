@@ -11,6 +11,7 @@ const FEATURE_KEYS = [
     'featureTTSEnabled',
     'featureTTSLocationEnabled',
     'featureTTSAmountEnabled',
+    'featureTTSAppearanceEnabled',
     'featureNextDayAutoScanEnabled',
     'featureToAutoScanEnabled'
 ];
@@ -128,4 +129,180 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         });
         return true;
     }
+});
+
+// ---- 包裹外觀：offscreen 文件在本機分析照片；v3 只用物流單號查店內拍照結果 ----
+const OFFSCREEN_PATH = 'vision/offscreen.html';
+const V3_FETCH_TIMEOUT_MS = 5000;
+const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
+const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping']);
+let offscreenCreating = null;
+
+function errorText(err) {
+    return String((err && err.message) || err || 'error');
+}
+
+async function hasOffscreenDocument() {
+    const url = chrome.runtime.getURL(OFFSCREEN_PATH);
+    if (chrome.runtime.getContexts) {
+        const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] });
+        return contexts.length > 0;
+    }
+    const windows = await self.clients.matchAll();
+    return windows.some(c => c.url === url);
+}
+
+async function ensureOffscreen() {
+    if (!chrome.offscreen) throw new Error('此版本 Chrome 不支援 offscreen 文件');
+    if (await hasOffscreenDocument()) return;
+    if (!offscreenCreating) {
+        offscreenCreating = chrome.offscreen.createDocument({
+            url: OFFSCREEN_PATH,
+            reasons: ['WORKERS'],
+            justification: '在本機用 CNN 模型分析包裹照片的顏色與包裝'
+        }).catch(err => {
+            // 同時有另一個呼叫先建好了
+            if (!/single offscreen|already/i.test(errorText(err))) throw err;
+        }).finally(() => {
+            offscreenCreating = null;
+        });
+    }
+    await offscreenCreating;
+}
+
+async function sendToOffscreen(message) {
+    await ensureOffscreen();
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const response = await chrome.runtime.sendMessage({ ...message, target: 'offscreen' });
+            if (response) return response;
+        } catch (err) {
+            // 文件剛建立、監聽器還沒掛上時重試一次
+            if (attempt === 1 || !/Receiving end does not exist|Could not establish connection/i.test(errorText(err))) throw err;
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    return { ok: false, error: 'offscreen 沒有回應' };
+}
+
+function handleVisionAnalyze(request) {
+    const url = typeof request.url === 'string' ? request.url : '';
+    const dataUrl = typeof request.dataUrl === 'string' ? request.dataUrl : '';
+    if (!url && !dataUrl) return Promise.resolve({ ok: false, error: '沒有圖片' });
+    return sendToOffscreen(url ? { type: 'vision:analyze', url } : { type: 'vision:analyze', dataUrl });
+}
+
+function normalizeV3Base(raw) {
+    try {
+        const u = new URL(String(raw || '').trim());
+        if (u.protocol !== 'https:') return '';
+        return (u.origin + u.pathname).replace(/\/+$/, '');
+    } catch (e) {
+        return '';
+    }
+}
+
+// 連線設定只放 chrome.storage.local（不同步、不寫 log）。
+async function getV3Config() {
+    const { v3BaseUrl, v3Token } = await chrome.storage.local.get(['v3BaseUrl', 'v3Token']);
+    const base = normalizeV3Base(v3BaseUrl);
+    if (!base || !v3Token) return null;
+    return { base, token: String(v3Token), origin: new URL(base).origin };
+}
+
+async function v3Fetch(cfg, path) {
+    const granted = await chrome.permissions.contains({ origins: [cfg.origin + '/*'] });
+    if (!granted) return { ok: false, error: 'permission' };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), V3_FETCH_TIMEOUT_MS);
+    try {
+        const res = await fetch(cfg.base + path, {
+            headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/json' },
+            credentials: 'omit',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: controller.signal
+        });
+        if (res.status === 401) return { ok: false, error: 'unauthorized' };
+        if (res.status === 429) return { ok: false, error: 'rate_limited' };
+        if (!res.ok) return { ok: false, error: 'http_' + res.status };
+        try {
+            return { ok: true, data: await res.json() };
+        } catch (e) {
+            return { ok: false, error: 'bad_response' };
+        }
+    } catch (err) {
+        return { ok: false, error: err && err.name === 'AbortError' ? 'timeout' : 'network' };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function cleanText(value, max) {
+    return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+
+function cleanLook(look) {
+    if (!look || typeof look !== 'object') return null;
+    const color = cleanText(look.color, 20);
+    const packaging = V3_PACKAGING.includes(look.packaging) ? look.packaging : null;
+    const phrase = cleanText(look.phrase, 30) || (color + (packaging || ''));
+    if (!phrase) return null;
+    const colorHex = /^#[0-9a-fA-F]{6}$/.test(look.color_hex || '') ? look.color_hex : null;
+    return { phrase, color: color || null, color_hex: colorHex, packaging };
+}
+
+async function handleV3Lookup(request) {
+    const tns = [...new Set((Array.isArray(request.tns) ? request.tns : [])
+        .map(tn => String(tn || '').trim().toUpperCase())
+        .filter(tn => V3_TRACKING_RE.test(tn)))];
+    if (tns.length === 0) return { ok: true, looks: {} };
+    const cfg = await getV3Config();
+    if (!cfg) return { ok: false, error: 'not_configured' };
+
+    const chunks = [];
+    for (let i = 0; i < tns.length; i += 50) chunks.push(tns.slice(i, i + 50));
+    const results = await Promise.all(chunks.map(chunk =>
+        v3Fetch(cfg, '/api/ext/parcel-looks?tns=' + encodeURIComponent(chunk.join(',')))));
+    const failed = results.find(r => !r.ok);
+    if (failed) return failed;
+
+    const looks = {};
+    results.forEach(r => {
+        const src = r.data && r.data.looks;
+        if (!src || typeof src !== 'object') return;
+        Object.entries(src).forEach(([tn, look]) => {
+            const clean = cleanLook(look);
+            if (clean) looks[String(tn).toUpperCase()] = clean;
+        });
+    });
+    return { ok: true, looks };
+}
+
+async function handleV3Ping() {
+    const cfg = await getV3Config();
+    if (!cfg) return { ok: false, error: 'not_configured' };
+    const r = await v3Fetch(cfg, '/api/ext/ping');
+    if (!r.ok) return r;
+    if (!r.data || r.data.ok !== true) return { ok: false, error: 'bad_response' };
+    return { ok: true, store: cleanText(r.data.store, 60) };
+}
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!request || request.target === 'offscreen' || !APPEARANCE_MESSAGE_TYPES.has(request.type)) return false;
+    if (!sender || sender.id !== chrome.runtime.id) return false;
+
+    let task;
+    if (request.type === 'vision:analyze') {
+        task = handleVisionAnalyze(request);
+    } else if (request.type === 'v3:lookup') {
+        task = handleV3Lookup(request);
+    } else {
+        // 測試連線只給設定頁用
+        if (sender.tab) return false;
+        task = handleV3Ping();
+    }
+    task.then(sendResponse, err => sendResponse({ ok: false, error: errorText(err) }));
+    return true;
 });

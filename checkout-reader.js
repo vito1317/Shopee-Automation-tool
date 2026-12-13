@@ -122,5 +122,143 @@
         };
     }
 
-    window.SpxCheckoutReader = { read, parseAmount, formatAmount };
+    // ---- 每列包裹：物流單號、櫃位、包裹照片（給外觀播報用） ----
+    const ROW_SELECTOR = 'tr, .ssc-table-row, [class*="table-row"]';
+    const CELL_SELECTOR = 'td, .td-content, [class*="table-cell"]';
+    const TRACKING_RE = /\b(?:SPX)?TW[0-9A-Z]{8,20}\b/;
+    const TRACKING_FALLBACK_RE = /\b[A-Z]{2}[0-9A-Z]{9,20}\b/;
+    const MIN_PHOTO_PX = 40;
+
+    function rowCells(row) {
+        const cells = [...row.querySelectorAll(CELL_SELECTOR)];
+        return cells.length ? cells : [row];
+    }
+
+    // 後備格式要求至少 4 個數字，避免把一般英文大寫字誤認成單號。
+    function findTracking(cells) {
+        for (const cell of cells) {
+            const m = text(cell).match(TRACKING_RE);
+            if (m) return m[0];
+        }
+        for (const cell of cells) {
+            const m = text(cell).match(TRACKING_FALLBACK_RE);
+            if (m && (m[0].match(/\d/g) || []).length >= 4) return m[0];
+        }
+        return '';
+    }
+
+    function findCabinet(cells) {
+        for (const cell of cells) {
+            const t = text(cell);
+            if (CABINET_RE.test(t)) return t;
+        }
+        return '';
+    }
+
+    // 只取真的包裹照片：略過 svg、小的 data: 佔位圖、檔名看起來是預設圖／載入中的圖。
+    const PLACEHOLDER_RE = /placeholder|default|fallback|loading|no[-_]?(?:photo|image|img|pic)|empty|blank|broken|error/i;
+
+    function usableSrc(raw, base) {
+        raw = String(raw || '').trim();
+        if (!raw) return '';
+        if (/^data:/i.test(raw)) {
+            return /^data:image\/(?:jpe?g|png|webp)/i.test(raw) && raw.length > 2000 ? raw : '';
+        }
+        try {
+            const url = new URL(raw, base || undefined);
+            if (!/^(?:https?|blob):$/.test(url.protocol)) return '';
+            if (url.protocol !== 'blob:') {
+                if (/\.(?:svg|gif)$/i.test(url.pathname)) return '';
+                if (PLACEHOLDER_RE.test(url.pathname)) return '';
+            }
+            return url.href;
+        } catch (e) {
+            return '';
+        }
+    }
+
+    // 已載入完成的圖：natural 尺寸要夠大（壞圖 natural 為 0）。
+    // 延遲載入（src 是佔位圖、data-src 是真網址）：顯示尺寸夠大才用 data-src。
+    // 還在載入中的圖先不用，下一輪輪詢再看。
+    function photoSrc(img) {
+        const base = img.ownerDocument && img.ownerDocument.baseURI;
+        const nw = img.naturalWidth || 0;
+        const nh = img.naturalHeight || 0;
+        const src = usableSrc(img.currentSrc, base) || usableSrc(img.getAttribute('src'), base);
+        if (src) {
+            if (img.complete === false) return '';
+            return nw >= MIN_PHOTO_PX && nh >= MIN_PHOTO_PX ? src : '';
+        }
+        const lazy = usableSrc(img.getAttribute('data-src'), base);
+        if (!lazy) return '';
+        const r = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+        return r && r.width >= MIN_PHOTO_PX && r.height >= MIN_PHOTO_PX ? lazy : '';
+    }
+
+    // 「包裹照片」欄：用表頭文字找欄位順序，只看該欄的圖，避免抓到商品縮圖或狀態圖示。
+    const PHOTO_HEADER_RE = /包裹照片|parcel\s*photo/i;
+    const HEADER_CELL_SELECTOR = 'th, [class*="header-cell"], [class*="table-header"]';
+
+    function isCell(el) {
+        if (!el || !el.tagName) return false;
+        if (el.tagName === 'TD' || el.tagName === 'TH') return true;
+        return /table-cell|header-cell/.test(String(el.className || ''));
+    }
+
+    function directCells(el) {
+        return [...(el.children || [])].filter(isCell);
+    }
+
+    // 從列往上找最近一個含「包裹照片」表頭的容器，回傳該欄的順序；找不到回傳 -1。
+    function photoColumnIndex(row) {
+        for (let node = row.parentNode; node && node.querySelectorAll; node = node.parentNode) {
+            for (const header of node.querySelectorAll(HEADER_CELL_SELECTOR)) {
+                if (!isCell(header) || !PHOTO_HEADER_RE.test(text(header))) continue;
+                const index = directCells(header.parentNode).indexOf(header);
+                if (index >= 0) return index;
+            }
+        }
+        return -1;
+    }
+
+    function findPhoto(row) {
+        const index = photoColumnIndex(row);
+        if (index < 0) return '';
+        const cell = directCells(row)[index];
+        if (!cell) return '';
+        for (const img of cell.querySelectorAll('img')) {
+            const src = photoSrc(img);
+            if (src) return src;
+        }
+        return '';
+    }
+
+    // 回傳 [{trackingNo, cabinet, photoUrl}]。外層容器若也符合列的選擇器，
+    // 只要它裡面還有其他帶單號的列就略過，避免整張表被當成一列。同一單號只留一筆（欄位互補）。
+    function readParcels(root) {
+        root = root || document;
+        const rows = [...root.querySelectorAll(ROW_SELECTOR)];
+        const tracking = new Map();
+        rows.forEach(row => tracking.set(row, findTracking(rowCells(row))));
+        const withTracking = rows.filter(row => tracking.get(row));
+
+        const byTracking = new Map();
+        withTracking.forEach(row => {
+            if (withTracking.some(other => other !== row && row.contains(other))) return;
+            const cells = rowCells(row);
+            const trackingNo = tracking.get(row);
+            const cabinet = findCabinet(cells);
+            const photoUrl = findPhoto(row);
+            const prev = byTracking.get(trackingNo);
+            if (prev) {
+                if (!prev.cabinet) prev.cabinet = cabinet;
+                if (!prev.photoUrl) prev.photoUrl = photoUrl;
+            } else {
+                byTracking.set(trackingNo, { trackingNo, cabinet, photoUrl });
+            }
+        });
+        return [...byTracking.values()];
+    }
+
+    window.SpxCheckoutReader = { read, readParcels, parseAmount, formatAmount };
 })();
