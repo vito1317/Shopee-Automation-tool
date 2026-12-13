@@ -434,6 +434,15 @@ async function bgPrintJob(job, localPrinters) {
     }
 }
 
+async function printStationTabOpen(cfg) {
+    try {
+        const tabs = await chrome.tabs.query({ url: cfg.origin + '/print-station*' });
+        return tabs.length > 0;
+    } catch (e) {
+        return false;
+    }
+}
+
 async function bgPrintStationName() {
     let { bgPrintStation } = await chrome.storage.local.get('bgPrintStation');
     if (!bgPrintStation) {
@@ -468,6 +477,8 @@ async function bgPrintLoop() {
             }
             // Turtle 沒開就不領，工作留在佇列
             if (!turtle.ok) { await sleep(5000); continue; }
+            // 這台電腦已經開著 v3 列印站網頁：讓網頁印，背景暫停（避免同一台電腦出現兩個列印站）
+            if (await printStationTabOpen(cfg)) { await sleep(5000); continue; }
             const station = await bgPrintStationName();
             const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15 }, 20000);
             if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
