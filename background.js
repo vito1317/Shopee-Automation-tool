@@ -16,17 +16,11 @@ const FEATURE_KEYS = [
     'featureToAutoScanEnabled'
 ];
 
-const MIDNIGHT_ALARM = 'disableFeaturesAtMidnight';
+// 舊版每天 00:00 會關掉所有功能；已移除，更新後清掉殘留的鬧鐘
+const LEGACY_MIDNIGHT_ALARM = 'disableFeaturesAtMidnight';
+chrome.alarms.clear(LEGACY_MIDNIGHT_ALARM);
 const KIOSK_CLOSE_ALARM = 'kioskCloseAtNight';
 const KIOSK_OPEN_ALARM = 'kioskOpenInMorning';
-
-function disableAllFeatures() {
-    const statesToSave = {};
-    FEATURE_KEYS.forEach(key => {
-        statesToSave[key] = false;
-    });
-    chrome.storage.sync.set(statesToSave);
-}
 
 function getScheduledTime(hour, minute) {
     const now = new Date();
@@ -71,9 +65,7 @@ async function sendMessageToShopeeTabs(message) {
 }
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-    if (alarm.name === MIDNIGHT_ALARM) {
-        disableAllFeatures();
-    } else if (alarm.name === KIOSK_CLOSE_ALARM) {
+    if (alarm.name === KIOSK_CLOSE_ALARM) {
         await sendMessageToShopeeTabs({ action: 'showKioskOverlay' });
     } else if (alarm.name === KIOSK_OPEN_ALARM) {
         await sendMessageToShopeeTabs({ action: 'hideKioskOverlay' });
@@ -91,8 +83,6 @@ chrome.runtime.onInstalled.addListener((details) => {
         chrome.storage.sync.set(initialStates);
     }
 
-    chrome.alarms.create(MIDNIGHT_ALARM, { when: getScheduledTime(0, 0), periodInMinutes: 24 * 60 });
-    
     chrome.storage.sync.get('kioskModeEnabled', ({ kioskModeEnabled }) => {
         scheduleKioskAlarms(!!kioskModeEnabled);
     });
