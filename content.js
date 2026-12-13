@@ -1,82 +1,35 @@
+// content.js — 結帳語音播報（櫃位／件數／外觀／末三碼／證件簽名／號碼單／金額）、頁面上的快速開關、電子檔刷件，
+// 以及把 interceptor.js 注入頁面環境。
+// 叫號、自動下一步、隔日裝箱、報到機等功能已搬到 features/*.js（由 core/router.js 管理）。
+// 設定的預設值一律來自 core/settings.js（SAT_SETTINGS）；語音一律交給 core/speech.js（SatSpeech）排隊，不直接呼叫 speechSynthesis。
 function injectInterceptor() {
+    const parent = document.head || document.documentElement;
+    if (!parent) {
+        // document_start 時偶爾還沒有 <html>：等它出現再注入（不能拖到 DOMContentLoaded，攔截要早於 SPX 的第一個 XHR）
+        new MutationObserver((_, mo) => {
+            if (document.documentElement) {
+                mo.disconnect();
+                injectInterceptor();
+            }
+        }).observe(document, { childList: true });
+        return;
+    }
     const script = document.createElement('script');
     script.src = chrome.runtime.getURL('interceptor.js');
-    (document.head || document.documentElement).appendChild(script);
     script.onload = () => script.remove();
+    parent.appendChild(script);
 }
 injectInterceptor();
 
-function createKioskOverlay() {
-    const overlayId = 'kiosk-overlay';
-    if (document.getElementById(overlayId)) return;
-
-    const overlay = document.createElement('div');
-    overlay.id = overlayId;
-    overlay.style.cssText = `position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background-color: rgba(0, 0, 0, 0.9); z-index: 9999999; display: flex; justify-content: center; align-items: center; color: white; font-size: 3em; font-weight: bold; text-align: center; flex-direction: column; animation: fadeIn 0.5s ease-in-out;`;
-    
-    const text = document.createElement('p');
-    text.textContent = '已打烊，謝謝光臨';
-    
-    const businessHours = document.createElement('p');
-    businessHours.textContent = '營業時間:上午11:30~晚上10:30';
-    businessHours.style.cssText = 'font-size: 0.5em; color: #dddddd; margin-top: 10px; font-weight: normal;';
-
-    const animation = document.createElement('div');
-    animation.style.cssText = `width: 80px; height: 40px; display: flex; justify-content: space-around; align-items: center; margin-top: 20px;`;
-    
-    for(let i=0; i<3; i++) {
-        const dot = document.createElement('div');
-        dot.style.cssText = `width: 15px; height: 15px; border-radius: 50%; background-color: white; animation: pulse 1.4s ease-in-out infinite;`;
-        dot.style.animationDelay = `${i * 0.2}s`;
-        animation.appendChild(dot);
-    }
-    
-    overlay.appendChild(text);
-    overlay.appendChild(businessHours);
-    overlay.appendChild(animation);
-    
-    const style = document.createElement('style');
-    style.textContent = `@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } @keyframes pulse { 0%, 70%, 100% { transform: scale(0.6); opacity: 0.5; } 35% { transform: scale(1); opacity: 1; } }`;
-    document.head.appendChild(style);
-    document.body.appendChild(overlay);
-}
-
-function removeKioskOverlay() {
-    const overlay = document.getElementById('kiosk-overlay');
-    if (overlay) overlay.remove();
-}
-
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === 'showKioskOverlay') {
-        createKioskOverlay();
-    } else if (request.action === 'hideKioskOverlay') {
-        removeKioskOverlay();
-    } else if (request.action === 'toggleKioskOverlay') {
-        if (document.getElementById('kiosk-overlay')) {
-            removeKioskOverlay();
-        } else {
-            createKioskOverlay();
-        }
-    }
-});
-
-chrome.runtime.sendMessage({ action: 'checkKioskStatus' }, (response) => {
-    if (response && response.show) createKioskOverlay();
-});
-
 window.addEventListener('DOMContentLoaded', () => {
-    console.log('NDD: content.js DOMContentLoaded 事件觸發');
-    
-    let featureStates = {
+    const G = typeof globalThis !== 'undefined' ? globalThis : window;
+    const Settings = G.SatSettings || null;
+    const Speech = G.SatSpeech || null;
+
+    // 預設值來自設定表（v6.35–6.37 的三個播報子項預設開、外觀預設關）
+    let featureStates = Settings ? Settings.defaults() : {
         masterEnabled: false,
-        featureFileScanEnabled: false,
-        featureQueueingEnabled: false,
-        featureQueueingAction: false,
-        featureNextDayEnabled: false,
-        featureNextDayAutoStartEnabled: false,
-        featureCheckoutEnabled: false,
-        featureCheckoutAction: false,
-        featureOneItemPerBoxEnabled: false,
+        kioskModeEnabled: false,
         featureTTSEnabled: false,
         featureTTSLocationEnabled: false,
         featureTTSAmountEnabled: false,
@@ -84,56 +37,62 @@ window.addEventListener('DOMContentLoaded', () => {
         featureTTSCabinetCountEnabled: true,
         featureTTSRecycleSlipEnabled: true,
         featureTTSIdSignEnabled: true,
+        featureFileScanEnabled: false,
+        featureNextDayEnabled: false,
+        featureNextDayAutoStartEnabled: false,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
-        featureNextDayNDDModeEnabled: false,
-        kioskModeEnabled: false
+        featureNextDayNDDModeEnabled: false
     };
 
+    function isOn(key) {
+        if (Settings && typeof Settings.isOn === 'function') return Settings.isOn(featureStates, key);
+        return !!(featureStates.masterEnabled && !featureStates.kioskModeEnabled && featureStates[key]);
+    }
+
+    // interceptor 在頁面環境：跨 world 的 CustomEvent detail 用 JSON 字串，同時寫進 <html data-extension-features>
     function syncFeatureStatesToInterceptor(states) {
-        console.log('NDD: 同步功能狀態到 interceptor:', states);
-        const event = new CustomEvent('extension-settings-loaded', {
-            detail: {
-                masterEnabled: states.masterEnabled,
-                featureNextDayAutoScanEnabled: states.featureNextDayAutoScanEnabled,
-                featureToAutoScanEnabled: states.featureToAutoScanEnabled,
-                featureNextDayNDDModeEnabled: states.featureNextDayNDDModeEnabled
-            }
+        const detail = JSON.stringify({
+            masterEnabled: !!states.masterEnabled && !states.kioskModeEnabled,
+            featureNextDayAutoScanEnabled: !!states.featureNextDayAutoScanEnabled,
+            featureToAutoScanEnabled: !!states.featureToAutoScanEnabled,
+            featureNextDayNDDModeEnabled: !!states.featureNextDayNDDModeEnabled,
+            // 裸箱碼樣式：interceptor 絕不把裸箱碼拿去修復／重送（另外一律擋預設 ^BOX9{6,}$）
+            nakedBoxPattern: typeof states.nakedBoxPattern === 'string' ? states.nakedBoxPattern : ''
         });
-        document.documentElement.dataset.extensionFeatures = JSON.stringify(event.detail);
-        document.dispatchEvent(event);
+        document.documentElement.dataset.extensionFeatures = detail;
+        document.dispatchEvent(new CustomEvent('extension-settings-loaded', { detail }));
+    }
+
+    let statesLoaded = false;
+    function applyStates(next) {
+        featureStates = Object.assign({}, featureStates, next);
+        syncFeatureStatesToInterceptor(featureStates);
+        handleFeatureStateChange();
     }
 
     function loadFeatureStates() {
-        console.log('NDD: 開始載入功能狀態');
-        const keysToGet = Object.keys(featureStates);
-        chrome.storage.sync.get(keysToGet, (data) => {
-            console.log('NDD: 從 storage 獲取的數據:', data);
-            Object.keys(featureStates).forEach(key => {
-                featureStates[key] = data[key] ?? featureStates[key];
-            });
-            console.log('NDD: 載入後的功能狀態:', featureStates);
-            syncFeatureStatesToInterceptor(featureStates);
-            handleFeatureStateChange();
+        const done = (data) => {
+            statesLoaded = true;
+            applyStates(data || {});
             checkUrlAndResetStates(window.location.href, true);
+        };
+        if (Settings) {
+            Settings.load().then(done, () => done({}));
+            Settings.onChange((changes, snapshot) => {
+                if (!statesLoaded) return;
+                applyStates(snapshot || {});
+            });
+            return;
+        }
+        chrome.storage.sync.get(Object.keys(featureStates), (data) => done(data));
+        chrome.storage.onChanged.addListener((changes, namespace) => {
+            if (namespace !== 'sync' || !statesLoaded) return;
+            const next = {};
+            Object.keys(changes).forEach(k => { if (k in featureStates) next[k] = changes[k].newValue; });
+            if (Object.keys(next).length) applyStates(next);
         });
     }
-
-    chrome.storage.onChanged.addListener((changes, namespace) => {
-        if (namespace === 'sync') {
-            let statesChanged = false;
-            for (let key in changes) {
-                if (featureStates.hasOwnProperty(key)) {
-                    featureStates[key] = changes[key].newValue;
-                    statesChanged = true;
-                }
-            }
-            if (statesChanged) {
-                syncFeatureStatesToInterceptor(featureStates);
-                handleFeatureStateChange();
-            }
-        }
-    });
 
     function handleFeatureStateChange() {
         if (!featureStates.masterEnabled || featureStates.kioskModeEnabled) {
@@ -142,45 +101,48 @@ window.addEventListener('DOMContentLoaded', () => {
         }
 
         if (featureStates.featureFileScanEnabled) {
-             if (typeof window.triggerShopeeFileScannerCheck === 'function') window.triggerShopeeFileScannerCheck();
+            if (typeof window.triggerShopeeFileScannerCheck === 'function') window.triggerShopeeFileScannerCheck();
         } else {
-             if (typeof window.removeShopeeFileScannerUI === 'function') window.removeShopeeFileScannerUI();
+            if (typeof window.removeShopeeFileScannerUI === 'function') window.removeShopeeFileScannerUI();
         }
 
-        if (featureStates.featureNextDayEnabled) {
-            startNextDayFeature();
+        if (featureStates.featureNextDayEnabled || featureStates.featureNextDayAutoScanEnabled || featureStates.featureToAutoScanEnabled) {
+            startPageCheckboxes();
         } else {
-            stopNextDayFeature();
+            stopPageCheckboxes();
         }
 
-        if (featureStates.featureNextDayAutoScanEnabled || featureStates.featureToAutoScanEnabled) {
-            startAutoScanFeatures();
-        } else {
-            stopAutoScanFeatures();
-        }
-
-        if (featureStates.featureQueueingEnabled) {
-            startAutoCallNumberFeature();
-        } else {
-            stopAutoCallNumberFeature();
-        }
-        
         manageTTSFeature();
     }
-    
+
     function stopAllFeatures() {
-        stopNextDayFeature();
-        stopAutoScanFeatures();
-        stopAutoCallNumberFeature();
+        stopPageCheckboxes();
         stopCheckoutDataProcessingAndTTS();
         if (typeof window.removeShopeeFileScannerUI === 'function') {
             window.removeShopeeFileScannerUI();
         }
     }
 
+    // ---- 路由：只在刷件頁（SCAN_OLD／SCAN_NEW）播報；詳細頁（DETAIL）不唸 ----
+    const ROUTES = G.SatRoutes || {
+        SCAN_OLD: /^\/outbound-management\/self-collection-outbound\/(start-outbound\/([^/?#]+)|create-outbound-task)\/?$/,
+        SCAN_NEW: /^\/outbound-management-new\/self-collection-outbound\/(start-outbound\/([^/?#]+)|create-outbound-task)\/?$/,
+        NDD_DETAIL: /^\/outbound-management-new\/pack-to\/detail\/([^/?#]+)\/?$/,
+        BOXTO_LIST: /^\/outbound-management\/pack-drop-off-to\/?$/,
+        BOXTO_SCAN: /^\/outbound-management\/pack-drop-off-to\/scan-to-new\/?$/
+    };
+    function pathOf(href) {
+        try { return new URL(String(href), 'https://sp.spx.shopee.tw').pathname; } catch (e) { return ''; }
+    }
+    function isCheckoutUrl(href) {
+        const p = pathOf(href);
+        return ROUTES.SCAN_OLD.test(p) || ROUTES.SCAN_NEW.test(p);
+    }
+    function isCreateTaskPath(p) {
+        return /\/create-outbound-task\/?$/.test(p);
+    }
+
     let currentUrl = window.location.href;
-    let checkoutActionPerformed = false;
-    const CHECKOUT_TARGET_URL = 'https://sp.spx.shopee.tw/outbound-management/self-collection-outbound/';
     let checkoutDataProcessingIntervalId = null;
     let spokenPhrasesThisSession = new Set();
 
@@ -194,248 +156,74 @@ window.addEventListener('DOMContentLoaded', () => {
     let heldCabinets = null;             // 等外觀中的櫃位 { cabinets, lastThree, timer }
     let pendingFollowUps = [];           // 補唸「B3 是黑色塑膠袋」{ text, at }
     let followUpTimer = null;
+    let followUpIdleCancel = null;
     let v3Queue = new Map();             // trackingNo -> [resolve]，同一輪合併成一次查詢
     let v3FlushTimer = null;
-    let ttsChainsActive = 0;
-    let ttsLastActivity = 0;
+    let checkoutTaskSeq = 0;             // 每換一筆取件任務加一
+    let checkoutQueued = [];             // 已交給 SatSpeech、還沒開始唸的結帳項目
+    let callScript = { startedAt: 0, replaced: null };
+    let idStatus = null;                 // 目前的證件驗證狀態（checkout-reader 的 idVerification）
+    let idStatusSince = 0;
+    let recycleDeferred = false;         // 號碼單提醒等證件提醒唸完再唸
 
     function checkUrlAndResetStates(newUrl, isInitialLoad = false) {
-        manageTTSFeature();
-        let needsCheckoutActionReset = false;
-        const isOnTargetUrl = newUrl.startsWith(CHECKOUT_TARGET_URL);
-        const previousUrlWasTarget = currentUrl.startsWith(CHECKOUT_TARGET_URL);
-
-        if (isInitialLoad && !isOnTargetUrl) {
-            needsCheckoutActionReset = true;
-        } else if (previousUrlWasTarget !== isOnTargetUrl) {
-            needsCheckoutActionReset = true;
-        }
-
-        if (needsCheckoutActionReset && checkoutActionPerformed) {
-            checkoutActionPerformed = false;
-        }
+        const prevPath = pathOf(currentUrl);
+        const newPath = pathOf(newUrl);
+        const previousUrlWasTarget = isCheckoutUrl(currentUrl);
+        const isOnTargetUrl = isCheckoutUrl(newUrl);
         // 換到下一筆取件任務：清掉已播報紀錄，下一位客人同樣的櫃位或金額才會再唸。
-        if (previousUrlWasTarget && isOnTargetUrl && newUrl !== currentUrl) {
-            spokenPhrasesThisSession.clear();
-            resetAppearanceTask();
+        // 「建立任務」頁變成 start-outbound/<id> 是同一位客人，不重設。
+        if (!isInitialLoad && previousUrlWasTarget && isOnTargetUrl && newPath !== prevPath && !isCreateTaskPath(prevPath)) {
+            resetCheckoutTask();
         }
         currentUrl = newUrl;
+        manageTTSFeature();
     }
 
-    const masterUrlCheckInterval = setInterval(() => {
+    // 換頁偵測：page/bridge.js 在 pushState／replaceState 後送的 sat-locationchange、popstate，再加 750ms 保底輪詢。
+    // 立即處理才能在換頁當下清掉結帳還沒唸的句子（不會在別的頁面唸出上一位客人的末三碼）。
+    function onLocationMaybeChanged() {
         const newUrl = window.location.href;
         if (newUrl !== currentUrl) {
             checkUrlAndResetStates(newUrl);
         }
-        autoCheckout();
-    }, 750);
-    
-    let autoCallNumberIntervalId = null;
+    }
+    document.addEventListener('sat-locationchange', onLocationMaybeChanged);
+    window.addEventListener('popstate', onLocationMaybeChanged);
+    setInterval(onLocationMaybeChanged, 750);
 
-    function performAutoCallNumberLogic() {
-        if (window.location.href === 'https://sp.spx.shopee.tw/queueing-management/queueing-task') {
-            const button = document.querySelector('.ssc-btn-type-text');
-            if (button) {
-                if (featureStates.featureQueueingAction) button.click();
-                else button.focus();
-            }
+    // ---- 頁面上的快速開關（自動開始下一筆、隔日自動刷件、TO單自動刷取）----
+    let pageCheckboxIntervalId = null;
+
+    function refreshPageCheckboxes() {
+        const p = pathOf(window.location.href);
+        const onNddDetail = ROUTES.NDD_DETAIL.test(p);
+        const onDropOff = ROUTES.BOXTO_LIST.test(p) || (ROUTES.BOXTO_SCAN && ROUTES.BOXTO_SCAN.test(p)) || p.indexOf('/outbound-management/pack-drop-off-to') === 0;
+
+        if (onNddDetail && featureStates.featureNextDayEnabled) addOrUpdateNextDayCheckbox();
+        else removeNextDayCheckbox();
+
+        if (onNddDetail && featureStates.featureNextDayAutoScanEnabled) addOrUpdateNextDayAutoScanCheckbox();
+        else removeNextDayAutoScanCheckbox();
+
+        if (onDropOff && featureStates.featureToAutoScanEnabled) addOrUpdateToAutoScanCheckbox();
+        else removeToAutoScanCheckbox();
+    }
+
+    function startPageCheckboxes() {
+        refreshPageCheckboxes();
+        if (pageCheckboxIntervalId) return;
+        pageCheckboxIntervalId = setInterval(refreshPageCheckboxes, 1000);
+    }
+
+    function stopPageCheckboxes() {
+        if (pageCheckboxIntervalId) {
+            clearInterval(pageCheckboxIntervalId);
+            pageCheckboxIntervalId = null;
         }
-    }
-
-    function startAutoCallNumberFeature() {
-        if (autoCallNumberIntervalId) return;
-        autoCallNumberIntervalId = setInterval(performAutoCallNumberLogic, 1500);
-    }
-
-    function stopAutoCallNumberFeature() {
-        if (autoCallNumberIntervalId) {
-            clearInterval(autoCallNumberIntervalId);
-            autoCallNumberIntervalId = null;
-        }
-    }
-
-    let nextDayIntervalId = null;
-    let nextDayObserver = null;
-
-    function startNextDayFeature() {
-        if (nextDayIntervalId) return;
-        nextDayIntervalId = setInterval(() => {
-            const targetUrl = 'https://sp.spx.shopee.tw/outbound-management-new/pack-to/detail/';
-            if (window.location.href.includes(targetUrl)) {
-                checkAndClickNextDay();
-                addOrUpdateNextDayCheckbox();
-                addOrUpdateOneItemPerBoxCheckbox();
-                if (featureStates.featureOneItemPerBoxEnabled) {
-                    autoFocusForSingleItem();
-                }
-                startNextDayObserver();
-            } else {
-                stopNextDayObserver();
-                removeNextDayCheckbox();
-                removeOneItemPerBoxCheckbox();
-            }
-        }, 1000);
-    }
-    
-    function stopNextDayFeature() {
-        if (nextDayIntervalId) {
-            clearInterval(nextDayIntervalId);
-            nextDayIntervalId = null;
-        }
-        stopNextDayObserver();
         removeNextDayCheckbox();
-        removeOneItemPerBoxCheckbox();
-    }
-    
-    let autoScanIntervalId = null;
-    
-    function startAutoScanFeatures() {
-        if (autoScanIntervalId) return;
-        autoScanIntervalId = setInterval(() => {
-            const packToUrl = 'https://sp.spx.shopee.tw/outbound-management-new/pack-to/detail/';
-            const dropOffUrl = 'https://sp.spx.shopee.tw/outbound-management/pack-drop-off-to';
-            const currentHref = window.location.href;
-
-            if (currentHref.includes(packToUrl) && featureStates.featureNextDayAutoScanEnabled) {
-                addOrUpdateNextDayAutoScanCheckbox();
-            } else {
-                removeNextDayAutoScanCheckbox();
-            }
-            
-            if (currentHref.includes(dropOffUrl) && featureStates.featureToAutoScanEnabled) {
-                addOrUpdateToAutoScanCheckbox();
-            } else {
-                removeToAutoScanCheckbox();
-            }
-        }, 1000);
-    }
-
-    function stopAutoScanFeatures() {
-        if (autoScanIntervalId) {
-            clearInterval(autoScanIntervalId);
-            autoScanIntervalId = null;
-        }
         removeNextDayAutoScanCheckbox();
         removeToAutoScanCheckbox();
-    }
-
-    function startNextDayObserver() {
-        if (nextDayObserver) return;
-        nextDayObserver = new MutationObserver((mutationsList) => {
-            if (!featureStates.featureNextDayAutoStartEnabled) return;
-            for (const mutation of mutationsList) {
-                for (const node of mutation.addedNodes) {
-                    if (node.nodeType === 1 && node.classList.contains('ssc-react-message')) {
-                        const isSuccess = node.querySelector('.ssc-react-icon.ssc-react-message__icon--success');
-                        const isSuccesstest = node.querySelector('.ssc-react-message-content');
-                        const hasSuccessText = node.textContent.includes('列印成功');
-                        if (isSuccess && hasSuccessText || isSuccesstest && hasSuccessText) {
-                                console.log('NDD: 檢測到列印成功訊息');
-                                console.log('NDD: 當前 featureStates.featureNextDayNDDModeEnabled:', featureStates.featureNextDayNDDModeEnabled);
-                                console.log('NDD: 檢查 dataset.nddReceiveTaskId 在檢測到成功時的值:', document.documentElement.dataset.nddReceiveTaskId);
-                                console.log('NDD: 檢查 dataset 對象是否存在:', typeof document.documentElement !== 'undefined');
-                                console.log('NDD: 檢查 dataset 的所有屬性:', Object.keys(document.documentElement.dataset || {}));
-                                console.log('NDD: 檢查 featureStates 對象:', featureStates);
-                                console.log('NDD: 檢查 featureStates.featureNextDayNDDModeEnabled 的值:', featureStates.featureNextDayNDDModeEnabled);
-                                console.log('NDD: 檢查 featureStates 的所有屬性:', Object.keys(featureStates || {}));
-
-                                if (featureStates.featureNextDayNDDModeEnabled) {
-                                    console.log('NDD: NDD 模式已啟用，準備完成 task');
-                                        console.log('NDD: 調用 completeNDDTask 函數');
-    document.dispatchEvent(new CustomEvent('ndd-complete-task'));
-                                } else {
-                                    console.log('NDD: NDD 模式未啟用，跳過 task 完成');
-                                }
-                            
-                            const nowSelector = '.submenu-item.ssc-menu-item.ssc-menu-item-active.ssc-menu-item-selected';
-                            const now = document.querySelector(nowSelector);
-                            if (now) now.click();
-                            setTimeout(() => {
-                                 const startSelector = '.ssc-pro-table-tool-btn-wrap > button.ssc-btn-type-primary';
-                                 const start = document.querySelector(startSelector);
-                                 if (start) start.click();
-                                 else {
-                                      const fallbackStart = document.querySelector('.ssc-pro-table-toolbar .ssc-btn-primary');
-                                      if (fallbackStart) fallbackStart.click();
-                                 }
-                            }, 700);
-                            return; 
-                        }
-                    }
-                }
-            }
-        });
-        nextDayObserver.observe(document.body, { childList: true, subtree: true });
-    }
-    
-    function stopNextDayObserver() {
-        if (nextDayObserver) {
-            nextDayObserver.disconnect();
-            nextDayObserver = null;
-        }
-    }
-
-
-
-    function checkAndClickNextDay() {
-        const divElements = document.querySelectorAll('.ssc-react-input-input');
-        if (divElements.length >= 2) {
-            const secoundDivElement = divElements[1];
-            const inputElement = secoundDivElement.querySelector('input');
-            if (inputElement && !inputElement.dataset.nextDayFocusListenerAdded) {
-                inputElement.addEventListener('focus', function() {
-                    this.value = 'BOX9999999999';
-                    const firstButton = document.querySelector('.ssc-react-button.ssc-react-button-normal');
-                    if (firstButton) {
-                        firstButton.click();
-                        setTimeout(() => {
-                            const secondButton = document.querySelector('.ssc-react-modal-content .ssc-react-button.ssc-react-button-normal:not(.ssc-react-button-danger)');
-                            if (secondButton) {
-                                secondButton.click();
-                            }
-                        }, 0);
-                    }
-                });
-                inputElement.dataset.nextDayFocusListenerAdded = "true";
-            }
-            const buttons = document.querySelectorAll('.ssc-react-button.ssc-react-button-primary:not(.ssc-btn-plain)');
-            buttons.forEach(button => {
-                if (button.textContent.trim() === '完成') { 
-                    if (!button.dataset.myCustomCompletionListener) {
-                        button.addEventListener('click', () => {
-                            setTimeout(() => {
-                                const btnDistance = document.querySelector('.ssc-react-button.ssc-react-button-normal');
-                                if (btnDistance) {
-                                    btnDistance.click();
-                                    setTimeout(() => {
-                                        const secondButton = document.querySelector('.ssc-react-modal-content .ssc-react-button.ssc-react-button-normal:not(.ssc-react-button-danger)');
-                                        if (secondButton) {
-                                            secondButton.click();
-                                        }
-                                    }, 0);
-                                }
-                            }, 300);
-                        });
-                        button.dataset.myCustomCompletionListener = "true"; 
-                    }
-                }
-            });
-        }
-    }
-    
-    function autoFocusForSingleItem() {
-        const tableRows = document.querySelectorAll('.ssc-table-row.ssc-table-row-normal');
-        if (tableRows.length === 1) {
-            const divElements = document.querySelectorAll('.ssc-react-input-input');
-            if (divElements.length >= 3) {
-                const secoundDivElement = divElements[2];
-                const inputElement = secoundDivElement.querySelector('input');
-                if (inputElement && document.activeElement !== inputElement) {
-                    const btnDistance = document.querySelector('.ssc-button.btn-distance');
-                    if (btnDistance) btnDistance.click();
-                }
-            }
-        }
     }
 
     function createCheckbox(id, checked, onChange, text) {
@@ -463,7 +251,8 @@ window.addEventListener('DOMContentLoaded', () => {
         if (!groupLabel) {
             groupLabel = createCheckbox(id, state, function() {
                 featureStates[key] = this.checked;
-                chrome.storage.sync.set({ [key]: this.checked });
+                if (Settings) Settings.set(key, this.checked);
+                else chrome.storage.sync.set({ [key]: this.checked });
             }, text);
             const afterEl = afterElId ? document.getElementById(afterElId) : container.lastElementChild;
             if (afterEl && afterEl.parentNode === container) {
@@ -492,14 +281,6 @@ window.addEventListener('DOMContentLoaded', () => {
         removeCheckbox('status');
     }
 
-    function addOrUpdateOneItemPerBoxCheckbox() {
-        addOrUpdateCheckbox('.ssc-breadcrumb', 'oneItemPerBoxFocusCheckbox', featureStates.featureOneItemPerBoxEnabled, 'featureOneItemPerBoxEnabled', '一件一箱', 'group_status');
-    }
-
-    function removeOneItemPerBoxCheckbox() {
-        removeCheckbox('oneItemPerBoxFocusCheckbox');
-    }
-
     function addOrUpdateNextDayAutoScanCheckbox() {
         addOrUpdateCheckbox('.ssc-layout-item.header-container', 'nextDayAutoScanCheckbox', featureStates.featureNextDayAutoScanEnabled, 'featureNextDayAutoScanEnabled', '隔日自動刷件');
     }
@@ -507,7 +288,7 @@ window.addEventListener('DOMContentLoaded', () => {
     function removeNextDayAutoScanCheckbox() {
         removeCheckbox('nextDayAutoScanCheckbox');
     }
-    
+
     function addOrUpdateToAutoScanCheckbox() {
         addOrUpdateCheckbox('.ssc-breadcrumb', 'toAutoScanCheckbox', featureStates.featureToAutoScanEnabled, 'featureToAutoScanEnabled', 'TO單自動刷取');
     }
@@ -516,12 +297,20 @@ window.addEventListener('DOMContentLoaded', () => {
         removeCheckbox('toAutoScanCheckbox');
     }
 
-    loadFeatureStates();
-    
+    // ---- 結帳語音播報 ----
+    function resetCheckoutTask() {
+        checkoutTaskSeq++;
+        spokenPhrasesThisSession.clear();
+        resetAppearanceTask();
+        idStatus = null;
+        idStatusSince = 0;
+        recycleDeferred = false;
+        callScript = { startedAt: Date.now(), replaced: null };
+    }
+
     function startCheckoutDataProcessingAndTTS() {
         if (checkoutDataProcessingIntervalId === null) {
-            spokenPhrasesThisSession.clear();
-            resetAppearanceTask();
+            resetCheckoutTask();
             setTimeout(processAndSpeakCheckoutData, 1500);
             checkoutDataProcessingIntervalId = setInterval(processAndSpeakCheckoutData, 4000);
         }
@@ -532,18 +321,15 @@ window.addEventListener('DOMContentLoaded', () => {
             clearInterval(checkoutDataProcessingIntervalId);
             checkoutDataProcessingIntervalId = null;
         }
-        if (typeof speechSynthesis !== 'undefined' && speechSynthesis.speaking) {
-            speechSynthesis.cancel();
-        }
+        // 只清掉結帳自己的待唸項目；正在唸的那一句唸完，不打斷其他人（裝箱、叫號）的語音
+        checkoutQueued = [];
+        if (Speech) Speech.cancelOwner('checkout');
         spokenPhrasesThisSession.clear();
         resetAppearanceTask();
     }
 
     function manageTTSFeature() {
-        const isOnTargetUrl = window.location.href.startsWith(CHECKOUT_TARGET_URL);
-        const isTTSEnabled = featureStates.masterEnabled && featureStates.featureTTSEnabled;
-
-        if (isOnTargetUrl && isTTSEnabled) {
+        if (isCheckoutUrl(window.location.href) && isOn('featureTTSEnabled')) {
             startCheckoutDataProcessingAndTTS();
         } else {
             stopCheckoutDataProcessingAndTTS();
@@ -557,7 +343,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('input', (event) => {
         const target = event.target;
         if (!target || !target.closest || !target.closest('.cash-received, [class*="form-item"]')) return;
-        if (!window.location.href.startsWith(CHECKOUT_TARGET_URL) || checkoutDataProcessingIntervalId === null) return;
+        if (!isCheckoutUrl(window.location.href) || checkoutDataProcessingIntervalId === null) return;
         lastCashInputAt = Date.now();
         clearTimeout(cashInputTimer);
         cashInputTimer = setTimeout(processAndSpeakCheckoutData, CASH_INPUT_SETTLE_MS);
@@ -572,15 +358,14 @@ window.addEventListener('DOMContentLoaded', () => {
     const FOLLOW_UP_MAX_WAIT_MS = 30000;
     const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
     const MAX_PHOTO_TRIES = 3;            // 同一單號最多分析幾張不同的照片
+    const CALL_SCRIPT_WAIT_MS = 3000;     // 播報句最多等這麼久；之後末三碼照舊單獨唸
 
     function appearanceEnabled() {
-        return !!(featureStates.masterEnabled && featureStates.featureTTSEnabled &&
-            featureStates.featureTTSLocationEnabled && featureStates.featureTTSAppearanceEnabled);
+        return !!(isOn('featureTTSEnabled') && featureStates.featureTTSLocationEnabled && featureStates.featureTTSAppearanceEnabled);
     }
 
     function ttsActive() {
-        return checkoutDataProcessingIntervalId !== null && featureStates.masterEnabled &&
-            featureStates.featureTTSEnabled && window.location.href.startsWith(CHECKOUT_TARGET_URL);
+        return checkoutDataProcessingIntervalId !== null && isOn('featureTTSEnabled') && isCheckoutUrl(window.location.href);
     }
 
     function resetAppearanceTask() {
@@ -594,11 +379,14 @@ window.addEventListener('DOMContentLoaded', () => {
         pendingFollowUps = [];
         clearTimeout(followUpTimer);
         followUpTimer = null;
+        if (followUpIdleCancel) followUpIdleCancel();
+        followUpIdleCancel = null;
         // 沒查到外觀、或只有不確定的照片結果的單號，下次再試（例如剛設定好 v3、v3 剛補拍）
         for (const [trackingNo, entry] of appearanceCache) {
             if (entry.done && (!entry.phrase || entry.weak)) appearanceCache.delete(trackingNo);
         }
     }
+
 
     // 擴充功能被重新載入後 chrome.runtime 會失效；這裡一律不丟例外，只回傳 {ok:false}。
     function sendRuntimeMessage(message, timeoutMs) {
@@ -793,8 +581,6 @@ window.addEventListener('DOMContentLoaded', () => {
     const RECYCLE_SLIP_PHRASE = '號碼單請放入回收籃';
     const ID_SIGN_PHRASE = '請出示證件並簽名';
     const ID_STATUS_SETTLE_MS = 1500;    // 狀態要穩定這麼久才提醒（店員可能正在輸入驗證碼）
-    let idStatus = null;
-    let idStatusSince = 0;
 
     // 要看證件時提醒簽名，每筆結帳一次
     function takeIdSignReminder(status) {
@@ -817,6 +603,22 @@ window.addEventListener('DOMContentLoaded', () => {
         if (spokenPhrasesThisSession.has(RECYCLE_SLIP_PHRASE)) return [];
         spokenPhrasesThisSession.add(RECYCLE_SLIP_PHRASE);
         return [RECYCLE_SLIP_PHRASE];
+    }
+
+    // 需要驗證、而且「請出示證件並簽名」還沒唸（狀態還沒穩定 1.5 秒）
+    function idReminderPending() {
+        return !!featureStates.featureTTSLocationEnabled && featureStates.featureTTSIdSignEnabled !== false &&
+            idStatus === 'need-verify-id' && !spokenPhrasesThisSession.has(ID_SIGN_PHRASE);
+    }
+
+    // 順序是「證件簽名 → 號碼單」：證件提醒還沒唸時先保留號碼單提醒
+    function takeRecycleOrDefer() {
+        if (idReminderPending()) {
+            if (featureStates.featureTTSRecycleSlipEnabled !== false && !spokenPhrasesThisSession.has(RECYCLE_SLIP_PHRASE)) recycleDeferred = true;
+            return [];
+        }
+        recycleDeferred = false;
+        return takeRecycleReminder();
     }
 
     function cabinetCountEnabled() {
@@ -876,12 +678,11 @@ window.addEventListener('DOMContentLoaded', () => {
             heldCabinets = null;
             return;
         }
+        // 順序：櫃位（件數、外觀）→ 末三碼 → 號碼單 → 外觀補唸
         const items = takeHeldItems();
+        if (items.length > 0) items.push(...takeRecycleOrDefer());
         items.push(...takeFollowUps());
-        if (items.length > 0) {
-            items.push(...takeRecycleReminder());
-            speakTextArray(items);
-        }
+        if (items.length > 0) speakTextArray(items);
     }
 
     function onAppearanceSettled(trackingNo) {
@@ -920,8 +721,20 @@ window.addEventListener('DOMContentLoaded', () => {
             pendingFollowUps = [];
             return;
         }
-        if (heldCabinets || ttsBusy()) {
+        if (heldCabinets) {
             scheduleFollowUps(700);
+            return;
+        }
+        if (ttsBusy()) {
+            // 等語音佇列空下來再補唸
+            if (!followUpIdleCancel && Speech) {
+                followUpIdleCancel = Speech.onIdle(() => {
+                    followUpIdleCancel = null;
+                    scheduleFollowUps(0);
+                });
+            } else if (!Speech) {
+                scheduleFollowUps(700);
+            }
             return;
         }
         const texts = takeFollowUps();
@@ -929,17 +742,42 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 
     function ttsBusy() {
-        if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) return true;
-        return ttsChainsActive > 0 && Date.now() - ttsLastActivity < 10000;
+        if (Speech) return Speech.isBusy();
+        return typeof speechSynthesis !== 'undefined' && !!(speechSynthesis.speaking || speechSynthesis.pending);
+    }
+
+    // ---- 播報句（featureTTSCallScriptEnabled）：features/checkout.js 的 SatCheckout.buildCallScriptItem() 排在第一項 ----
+    function callScriptOn() {
+        return isOn('featureTTSCallScriptEnabled') && !!(G.SatCheckout && typeof G.SatCheckout.buildCallScriptItem === 'function');
+    }
+
+    function takeCallScriptItem() {
+        if (!callScriptOn()) return null;
+        if (!callScript.startedAt) callScript.startedAt = Date.now();
+        let item = null;
+        try { item = G.SatCheckout.buildCallScriptItem(); } catch (e) { item = null; }
+        if (!item || !item.text) return null;
+        callScript.replaced = !!item.replacesLastThree;
+        return { text: item.text, key: item.key };
+    }
+
+    // 播報句已經包含末三碼 → 'skip'；播報句還沒準備好（最多等 3 秒）→ 'wait'；其他 → 'speak'
+    function lastThreeMode() {
+        if (!callScriptOn()) return 'speak';
+        if (callScript.replaced === true) return 'skip';
+        if (callScript.replaced === false) return 'speak';
+        if (!callScript.startedAt) callScript.startedAt = Date.now();
+        return Date.now() - callScript.startedAt < CALL_SCRIPT_WAIT_MS ? 'wait' : 'speak';
     }
 
     // 只靠 class 名稱、欄位標籤和內容格式抓資料（見 checkout-reader.js），不用 Vue 的 data-v 雜湊。
+    // 播報順序：（播報句）→ 櫃位＋件數＋外觀 → 末三碼 → 證件簽名 → 號碼單 → 金額／找零 → 外觀補唸
     function processAndSpeakCheckoutData() {
-        const reader = window.SpxCheckoutReader;
-        if (!reader) return;
+        const reader = window.SpxCheckoutReader || G.SpxCheckoutReader;
+        if (!reader || !ttsActive()) return;
         const data = reader.read(document);
         if (typeof reader.countByCabinet === 'function') {
-            try { cabinetCounts = reader.countByCabinet(document); } catch (e) { cabinetCounts = {}; }
+            try { cabinetCounts = reader.countByCabinet(document) || {}; } catch (e) { cabinetCounts = {}; }
         }
 
         const withAppearance = appearanceEnabled() && typeof reader.readParcels === 'function';
@@ -949,8 +787,10 @@ window.addEventListener('DOMContentLoaded', () => {
             } catch (e) {}
         }
 
+        const callItem = takeCallScriptItem();
+
         const newFormattedTexts = [];
-        data.cabinets.forEach(text => {
+        (data.cabinets || []).forEach(text => {
             if (!spokenPhrasesThisSession.has(text)) {
                 newFormattedTexts.push(text);
                 spokenPhrasesThisSession.add(text);
@@ -958,16 +798,16 @@ window.addEventListener('DOMContentLoaded', () => {
         });
 
         const newLastThreeDigits = [];
-        data.lastThree.forEach(lastThree => {
+        const l3mode = lastThreeMode();
+        (data.lastThree || []).forEach(lastThree => {
             const phrase = "末三碼 " + lastThree;
-            if (!spokenPhrasesThisSession.has(phrase)) {
-                newLastThreeDigits.push(phrase);
-                spokenPhrasesThisSession.add(phrase);
-            }
+            if (spokenPhrasesThisSession.has(phrase) || l3mode === 'wait') return;
+            spokenPhrasesThisSession.add(phrase);
+            if (l3mode === 'speak') newLastThreeDigits.push(phrase);
         });
 
         const newTotalCollectionValues = [];
-        if (data.total !== null) {
+        if (data.total !== null && data.total !== undefined) {
             const phrase = `總金額 ${reader.formatAmount(data.total)} 元`;
             if (!spokenPhrasesThisSession.has(phrase)) {
                 newTotalCollectionValues.push(phrase);
@@ -977,7 +817,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
         const newChangeAmountsToSpeak = [];
         const cashInputSettled = Date.now() - lastCashInputAt >= CASH_INPUT_SETTLE_MS - 100;
-        if (data.change !== null && cashInputSettled) {
+        if (data.change !== null && data.change !== undefined && cashInputSettled) {
             // 同一筆收款，實收金額改了就重新播報找零。
             const phrase = `找 ${reader.formatAmount(data.change)} 元`;
             const key = `${phrase}|${data.cashInput}`;
@@ -988,6 +828,7 @@ window.addEventListener('DOMContentLoaded', () => {
         }
 
         const itemsToSpeakInOrder = [];
+        if (callItem) itemsToSpeakInOrder.push(callItem);
         const hasNewAmounts = !!featureStates.featureTTSAmountEnabled &&
             (newTotalCollectionValues.length > 0 || newChangeAmountsToSpeak.length > 0);
 
@@ -1023,121 +864,76 @@ window.addEventListener('DOMContentLoaded', () => {
             });
         }
 
+        const amountItems = [];
         if (featureStates.featureTTSAmountEnabled) {
-            if (newTotalCollectionValues.length > 0) {
-                itemsToSpeakInOrder.push(...newTotalCollectionValues);
-            }
-            if (newChangeAmountsToSpeak.length > 0) {
-                itemsToSpeakInOrder.push(...newChangeAmountsToSpeak);
-            }
+            amountItems.push(...newTotalCollectionValues, ...newChangeAmountsToSpeak);
         }
 
         // 證件提醒可以單獨播：狀態穩定下來時，這一輪可能沒有其他要唸的
         const idItems = featureStates.featureTTSLocationEnabled ? takeIdSignReminder(data.idVerification) : [];
-        if (itemsToSpeakInOrder.length > 0 || idItems.length > 0) {
-            // 補唸放在最後，不延後金額
-            itemsToSpeakInOrder.push(...takeFollowUps());
+        const hasMain = itemsToSpeakInOrder.length > 0 || amountItems.length > 0;
+        // 證件提醒還在等狀態穩定時，號碼單提醒先保留，之後接在證件提醒後面
+        const wantRecycle = hasMain || recycleDeferred;
+        if (hasMain || idItems.length > 0 || (recycleDeferred && !idReminderPending())) {
             itemsToSpeakInOrder.push(...idItems);
-            if (itemsToSpeakInOrder.length > idItems.length) itemsToSpeakInOrder.push(...takeRecycleReminder());
+            // 號碼單提醒每筆一次，接在證件提醒之後、金額之前（只有證件提醒、而且之前沒保留時不唸）
+            if (wantRecycle) itemsToSpeakInOrder.push(...takeRecycleOrDefer());
+            itemsToSpeakInOrder.push(...amountItems);
+            // 外觀補唸放在最後，不延後金額
+            itemsToSpeakInOrder.push(...takeFollowUps());
             speakTextArray(itemsToSpeakInOrder);
         }
     }
 
-
-    function speakTextArray(items) {
-        if (!items || items.length === 0 || typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-            return;
-        }
-        speechSynthesis.cancel();
-
-        let currentIndex = 0;
-        let chainFinished = false;
-        ttsChainsActive++;
-        ttsLastActivity = Date.now();
-        function speakNext() {
-            ttsLastActivity = Date.now();
-            if (currentIndex >= items.length) {
-                if (!chainFinished) {
-                    chainFinished = true;
-                    ttsChainsActive = Math.max(0, ttsChainsActive - 1);
-                }
-                return;
+    // 交給 speechSynthesis 前的發音調整：末三碼逐字、B 與數字分開、櫃位 D 唸成「豬」
+    function checkoutTransform(text) {
+        let textToSpeak = String(text);
+        if (textToSpeak.startsWith("末三碼 ")) {
+            const numericPart = textToSpeak.substring(4);
+            if (/^\d{3}$/.test(numericPart)) {
+                textToSpeak = "末三碼 " + numericPart.split('').join(' ');
             }
-            if (currentIndex < items.length) {
-                let textToSpeak = items[currentIndex];
-
-                if (textToSpeak.startsWith("末三碼 ")) {
-                    const numericPart = textToSpeak.substring(4);
-                    if (/^\d{3}$/.test(numericPart)) {
-                        textToSpeak = "末三碼 " + numericPart.split('').join(' ');
-                    }
-                } else if (/^\d{3}$/.test(textToSpeak) && !textToSpeak.startsWith("櫃位 ")) {
-                     textToSpeak = textToSpeak.split('').join(' ');
-                }
-                
-                textToSpeak = textToSpeak.replace(/(櫃位\s+)?B(\d+)/g, (match, prefix, number) => {
-                    return (prefix || '') + 'B ' + number;
-                });
-
-                if (textToSpeak.startsWith("櫃位 ")) {
-                    textToSpeak = textToSpeak.replace(/D/g, '豬');
-                } else if (/^D\d+ 是/.test(textToSpeak)) {
-                    // 外觀補唸「D5 是…」
-                    textToSpeak = textToSpeak.replace(/^D/, '豬');
-                }
-
-                const utterance = new SpeechSynthesisUtterance(textToSpeak);
-                utterance.lang = 'zh-TW';
-                utterance.rate = 0.9;
-                utterance.onend = () => {
-                    currentIndex++;
-                    setTimeout(speakNext, 300);
-                };
-                utterance.onerror = (event) => {
-                    currentIndex++;
-                    setTimeout(speakNext, 300);
-                };
-                speechSynthesis.speak(utterance);
-            }
+        } else if (/^\d{3}$/.test(textToSpeak) && !textToSpeak.startsWith("櫃位 ")) {
+            textToSpeak = textToSpeak.split('').join(' ');
         }
-        speakNext();
+
+        textToSpeak = textToSpeak.replace(/(櫃位\s+)?B(\d+)/g, (match, prefix, number) => {
+            return (prefix || '') + 'B ' + number;
+        });
+
+        if (textToSpeak.startsWith("櫃位 ")) {
+            textToSpeak = textToSpeak.replace(/D/g, '豬');
+        } else if (/^D\d+ 是/.test(textToSpeak)) {
+            // 外觀補唸「D5 是…」
+            textToSpeak = textToSpeak.replace(/^D/, '豬');
+        }
+        return textToSpeak;
     }
 
-
-    function autoCheckout() {
-        const isOnCheckoutUrl = window.location.href.startsWith(CHECKOUT_TARGET_URL);
-
-        if (isOnCheckoutUrl) {
-            if (!featureStates.masterEnabled || !featureStates.featureCheckoutEnabled) {
-                checkoutActionPerformed = false;
-                return;
+    // 排進共用語音佇列（owner 'checkout'）。前一批還沒開始唸的項目保留在前面，新的接在後面；
+    // 正在唸的那一句不會被打斷（不呼叫 speechSynthesis.cancel）。
+    function speakTextArray(items) {
+        if (!items || items.length === 0 || !Speech) return;
+        // 去重鍵帶任務序號：下一位客人同樣的句子（例如號碼單提醒）不會被語音佇列的 2 秒去重吃掉
+        const keyOf = (text) => 'checkout|' + checkoutTaskSeq + '|' + text;
+        const fresh = items.map(it => (typeof it === 'string' ? { text: it, key: keyOf(it) } : { text: it.text, key: it.key || keyOf(it.text) }));
+        const list = checkoutQueued.concat(fresh);
+        checkoutQueued = list.slice();
+        const queued = list.map(entry => ({
+            text: entry.text,
+            key: entry.key,
+            transform: (t) => {
+                checkoutQueued = checkoutQueued.filter(x => x !== entry);
+                return checkoutTransform(t);
             }
-
-            if (checkoutActionPerformed) {
-                return;
-            }
-
-            const operationButton = document.querySelector('.task-operation');
-            const rowCount = document.querySelectorAll('.ssc-table-row-normal').length;
-            const buttonCount = document.querySelectorAll('.ssc-btn-type-text').length;
-            const tableCount = document.querySelectorAll('.ssc-table-header-column-container').length;
-            const conditionsMet = rowCount > 0 && rowCount === buttonCount && operationButton && buttonCount * 2 === tableCount;
-
-            if (conditionsMet) {
-                try {
-                    if (featureStates.featureCheckoutAction === true) {
-                        operationButton.click();
-                    } else {
-                        operationButton.focus();
-                    }
-                    checkoutActionPerformed = true;
-                } catch (error) {}
-            }
-        } else {
-            checkoutActionPerformed = false;
-        }
-    };
-
+        }));
+        Speech.replaceOwner('checkout', queued).then((outcomes) => {
+            // 被下一批取代的項目已經重新排入；其他（唸完、過期、丟棄）從清單移除
+            (outcomes || []).forEach((o, i) => {
+                if (o !== 'replaced') checkoutQueued = checkoutQueued.filter(x => x !== list[i]);
+            });
+        }, () => {});
+    }
 
     (async function() {
         'use strict';
@@ -2096,6 +1892,6 @@ window.addEventListener('DOMContentLoaded', () => {
 
         await checkLibrariesAndInit();
     })();
-    
+
     loadFeatureStates();
 });

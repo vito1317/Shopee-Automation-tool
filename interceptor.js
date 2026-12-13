@@ -1,169 +1,228 @@
+// interceptor.js — 頁面環境（MAIN world，由 content.js 用 script 標籤注入）
+// 負責：裝箱時遇到「無效訂單」(1501010) 的自動修復重刷、TO 單列印後自動刷取、NDD 模式的 task 完成。
+// 規則：
+//   - XHR send 一律同步（設定用快取，還沒收到設定時視為關閉）。
+//   - 修復前後送出 sat-api 事件（phase repair-start／repair-end，source 'ext'），讓 content 端的播報知道結果。
+//   - 自己的提示只用 #extension-custom-message，文字一律 textContent；不改寫 SPX 的訊息元素。
+//   - 直接送出的 POST 都帶 X-CSRFToken；所有 API 都用相對路徑。
 (function() {
     'use strict';
-    console.log('NDD: interceptor.js 已載入');
+    if (window.__satInterceptorLoaded) return;
+    window.__satInterceptorLoaded = true;
 
     const originalFetch = window.fetch;
     const originalXhrOpen = XMLHttpRequest.prototype.open;
     const originalXhrSend = XMLHttpRequest.prototype.send;
-    const originalAudio = window.Audio;
 
-    let featureStates = {
+    const DEFAULT_STATES = {
         masterEnabled: false,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
-        featureNextDayNDDModeEnabled: false
+        featureNextDayNDDModeEnabled: false,
+        nakedBoxPattern: ''
     };
-    
-    let isExpectingInvalidOrderMessage = false;
+    let featureStates = Object.assign({}, DEFAULT_STATES);
+
+    const INVALID_MSG_WINDOW_MS = 3000;
+    let expectInvalidUntil = 0;
+
+    function parseStates(raw) {
+        if (!raw) return null;
+        try {
+            const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return obj && typeof obj === 'object' ? Object.assign({}, DEFAULT_STATES, obj) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // 同步讀取：content.js 會把設定寫在 <html data-extension-features>，並送 extension-settings-loaded
+    function currentStates() {
+        const fromDataset = parseStates(document.documentElement && document.documentElement.dataset.extensionFeatures);
+        if (fromDataset) featureStates = fromDataset;
+        return featureStates;
+    }
+
+    // 裸箱碼（BOX999…）不是訂單也不是 RFID：絕不拿去修復、重送或刷取
+    const DEFAULT_NAKED_RE = /^BOX9{6,}$/i;
+    let nakedCache = { src: null, re: null };
+    function isNakedBox(id) {
+        const v = String(id == null ? '' : id).trim().toUpperCase();
+        if (!v) return false;
+        if (DEFAULT_NAKED_RE.test(v)) return true;
+        const src = currentStates().nakedBoxPattern;
+        if (!src || typeof src !== 'string') return false;
+        if (nakedCache.src !== src) {
+            let re = null;
+            try { re = new RegExp(src, 'i'); } catch (e) { re = null; }
+            nakedCache = { src, re };
+        }
+        return !!(nakedCache.re && nakedCache.re.test(v));
+    }
 
     document.addEventListener('extension-settings-loaded', (event) => {
-        if (event.detail) {
-            console.log('NDD: interceptor 收到功能狀態更新:', event.detail);
-            featureStates = event.detail;
-            document.documentElement.dataset.extensionFeatures = JSON.stringify(featureStates);
-        }
+        // 跨 world 的 CustomEvent，detail 是 JSON 字串
+        const s = parseStates(event && event.detail);
+        if (s) featureStates = s;
     });
 
-    const ADD_ORDER_URL_PART = '/sp-api/point/sorting/transport/order/add';
-    const PRINT_TO_URL_PART = '/sp-api/point/sorting/box_to/transport_group/print';
-    const SCAN_TO_URL = 'https://sp.spx.shopee.tw/sp-api/point/sorting/box_to/transport/scan';
-    
+    const ADD_ORDER_PATH = '/sp-api/point/sorting/transport/order/add';
+    const PRINT_TO_PATH = '/sp-api/point/sorting/box_to/transport_group/print';
+    const SCAN_TO_PATH = '/sp-api/point/sorting/box_to/transport/scan';
 
-    const NDD_ADD_ORDER_URL = 'https://sp.spx.shopee.tw/sp-api/point/dop/seller_dropoff/ndd/order/add';
-    const NDD_CREATE_TASK_URL = 'https://sp.spx.shopee.tw/sp-api/point/dop/seller_dropoff/ndd/task/create';
-    const NDD_COMPLETE_TASK_URL = 'https://sp.spx.shopee.tw/sp-api/point/dop/seller_dropoff/ndd/task/complete';
+    const NDD_ADD_ORDER_PATH = '/sp-api/point/dop/seller_dropoff/ndd/order/add';
+    const NDD_CREATE_TASK_PATH = '/sp-api/point/dop/seller_dropoff/ndd/task/create';
+    const NDD_COMPLETE_TASK_PATH = '/sp-api/point/dop/seller_dropoff/ndd/task/complete';
+    const DRT_CREATE_CHECK_PATH = '/sp-api/point/dop/receive_task/create_check?task_type=0';
+    const DRT_CREATE_PATH = '/sp-api/point/dop/receive_task/create';
+    const DRT_ADD_ORDER_PATH = '/sp-api/point/dop/receive_task/order/add';
+    const DRT_COMPLETE_PATH = '/sp-api/point/dop/receive_task/complete';
 
     const INVALID_ORDER_RETCODE = 1501010;
-    const SUCCESS_SOUND_URL = 'https://sp.spx.shopee.tw/static/media/success-alert.c7545e0a.mp3';
-    const FAILURE_SOUND_URL = 'https://sp.spx.shopee.tw/static/media/failure-alert.3a69fd73.mp3';
+    const SUCCESS_SOUND_URL = '/static/media/success-alert.c7545e0a.mp3';
+    const FAILURE_SOUND_URL = '/static/media/failure-alert.3a69fd73.mp3';
     const RETRY_DELAY_MS = 100;
 
     const retryingShipmentIds = new Set();
     let messageTimeoutId = null;
+    let repairSeq = 0;
 
-    async function completeNDDTask() {
-        console.log('NDD: 開始執行 task 完成流程');
-        console.log('NDD: 檢查 document 對象是否存在:', typeof document !== 'undefined');
-        console.log('NDD: 檢查 document.documentElement 是否存在:', typeof document.documentElement !== 'undefined');
-        console.log('NDD: 檢查 dataset.nddReceiveTaskId 是否存在:', typeof document.documentElement.dataset.nddReceiveTaskId !== 'undefined');
-        console.log('NDD: 檢查 dataset 的所有屬性:', Object.keys(document.documentElement.dataset || {}));
+    function pathOf(url) {
         try {
-
-            const receiveTaskId = document.documentElement.dataset.nddReceiveTaskId;
-            console.log('NDD: 從 dataset 獲取的 receive_task_id:', receiveTaskId);
-            console.log('NDD: receive_task_id 的類型:', typeof receiveTaskId);
-            console.log('NDD: receive_task_id 是否為空:', !receiveTaskId);
-            console.log('NDD: receive_task_id 是否為空字符串:', receiveTaskId === '');
-            console.log('NDD: receive_task_id 是否為 undefined:', receiveTaskId === undefined);
-            console.log('NDD: receive_task_id 是否為 null:', receiveTaskId === null);
-            
-            if (!receiveTaskId || receiveTaskId === '' || receiveTaskId === undefined || receiveTaskId === null) {
-                console.log('NDD: 沒有找到有效的 receive_task_id');
-                console.log('NDD: dataset 的所有屬性:', Object.keys(document.documentElement.dataset).filter(key => key.includes('NDD')));
-                return;
-            }
-
-            console.log('NDD: 準備發送 complete 請求到:', NDD_COMPLETE_TASK_URL);
-            console.log('NDD: 請求數據:', { receive_task_id: receiveTaskId, options: {} });
-
-            const completeResponse = await originalFetch(NDD_COMPLETE_TASK_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    receive_task_id: receiveTaskId,
-                    options: {}
-                })
-            });
-
-            console.log('NDD: complete 請求響應狀態:', completeResponse.status);
-            console.log('NDD: complete 請求響應 ok:', completeResponse.ok);
-
-            if (completeResponse.ok) {
-                const completeData = await completeResponse.json();
-                console.log('NDD: complete 請求響應數據:', completeData);
-                if (completeData.retcode === 0) {
-                    console.log('NDD: Task 完成成功', receiveTaskId);
-
-                    if (typeof document !== 'undefined' && document.documentElement) {
-                        document.documentElement.dataset.nddReceiveTaskId = '';
-                        console.log('NDD: 已清空 dataset.nddReceiveTaskId');
-                    }
-                } else {
-                    console.log('NDD: Task 完成失敗', completeData);
-                }
-            } else {
-                console.log('NDD: Task 完成請求失敗', completeResponse.status);
-                const errorText = await completeResponse.text();
-                console.log('NDD: 錯誤響應內容:', errorText);
-            }
-        } catch (error) {
-            console.error('NDD: Task 完成時發生錯誤', error);
+            return new URL(String(url), location.href).pathname.replace(/\/+$/, '');
+        } catch (e) {
+            return String(url || '');
         }
     }
 
-    document.addEventListener('ndd-complete-task', (event) => {
-        console.log('NDD: 收到 complete task 事件');
-        completeNDDTask();
-    });
-
-    window.Audio = function(url) {
-        if (url && typeof url === 'string' && url.includes('failure-alert')) {
-            return { play: () => {} };
-        }
-        return new originalAudio(url);
-    };
-
-    function showCustomMessage(text, iconType) {
-        if (messageTimeoutId) clearTimeout(messageTimeoutId);
-
-        let messageBox = document.querySelector('.ssc-message:not([style*="display: none"])');
-        
-        if (!messageBox) {
-            messageBox = document.createElement('div');
-            messageBox.id = 'extension-custom-message';
-            (document.body || document.documentElement).appendChild(messageBox);
-        }
-        
-        const successIcon = `<svg viewBox="0 0 16 16" fill="#52c41a" width="24" class="ssc-message-icon" style="margin-right: 8px;"><path fill-rule="evenodd" d="M8 1a7 7 0 110 14A7 7 0 018 1zm3.15 4.93L7.1 9.98 4.85 7.73a.5.5 0 10-.7.71l2.6 2.6c.19.2.5.2.7 0l4.4-4.4a.5.5 0 00-.7-.71z"></path></svg>`;
-        const errorIcon = `<svg viewBox="0 0 16 16" fill="#f5222d" width="24" class="ssc-message-icon" style="margin-right: 8px;"><path fill-rule="evenodd" d="M8 1a7 7 0 110 14A7 7 0 018 1zm0 6.3L5.88 5.16a.5.5 0 00-.77.64l.06.07L7.3 8l-2.12 2.12a.5.5 0 00.64.77l.07-.06L8 8.7l2.12 2.12a.5.5 0 00.77-.64l-.06-.07L8.7 8l2.12-2.12a.5.5 0 00-.64-.77l-.07.06L8 7.3 5.88 5.17 8 7.3z"></path></svg>`;
-        
-        messageBox.className = 'ssc-message';
-        messageBox.style.cssText = `top: 64px; position: fixed; z-index: 99999; left: 50%; transform: translateX(-50%); display: flex; align-items: center; padding: 8px 16px; background: #fff; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,.15);`;
-        
-        messageBox.innerHTML = `
-            ${iconType === 'success' ? successIcon : errorIcon}
-            <p class="ssc-message-content" style="font-size: 14px; margin: 0; color: #333;">${text}</p>
-        `;
-        
-        if (iconType === 'success') {
-            playSound(SUCCESS_SOUND_URL);
-        } else if (iconType === 'error') {
-            playSound(FAILURE_SOUND_URL);
-        }
-        
-        messageTimeoutId = setTimeout(() => {
-            if (messageBox) {
-                 messageBox.style.display = 'none';
-            }
-        }, 2000);
+    function csrfToken() {
+        const m = /(?:^|;\s*)csrftoken=([^;]+)/.exec(document.cookie || '');
+        return m ? decodeURIComponent(m[1]) : '';
     }
-    
-    function playSound(url) {
+
+    // 擴充自己送出的 POST：一律帶 CSRF header 與 cookie
+    function postJson(path, bodyText) {
+        return originalFetch(path, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
+            body: bodyText
+        });
+    }
+
+    function emitRepair(phase, id, path, data) {
         try {
-            new originalAudio(url).play();
+            document.dispatchEvent(new CustomEvent('sat-api', {
+                detail: JSON.stringify({ id, phase, source: 'ext', method: 'POST', path, data: data || null, ts: Date.now() })
+            }));
         } catch (e) {}
     }
 
+    function shipmentIdOf(bodyText) {
+        try {
+            const b = JSON.parse(bodyText);
+            return b && b.shipment_id ? String(b.shipment_id) : '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function retcodeOf(text) {
+        try {
+            const d = JSON.parse(text);
+            return d && typeof d.retcode === 'number' ? d.retcode : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // 修復流程包一層：前後各送一次 repair 事件
+    async function repairWithEvents(bodyText) {
+        const id = 'repair-' + (++repairSeq) + '-' + Date.now();
+        const shipmentId = shipmentIdOf(bodyText);
+        // 裸箱碼：不修復、不送 repair 事件（content 端照一般失敗處理）
+        if (isNakedBox(shipmentId)) return { success: false };
+        emitRepair('repair-start', id, ADD_ORDER_PATH, { shipment_id: shipmentId });
+        let result = { success: false };
+        try {
+            result = await performFixAndRetry(bodyText);
+        } catch (e) {
+            result = { success: false };
+        }
+        const retcode = result.success ? (retcodeOf(result.responseText) ?? 0) : INVALID_ORDER_RETCODE;
+        emitRepair('repair-end', id, ADD_ORDER_PATH, { ok: !!result.success, retcode, shipment_id: shipmentId });
+        return result;
+    }
+
+    async function completeNDDTask() {
+        try {
+            const receiveTaskId = document.documentElement.dataset.nddReceiveTaskId;
+            if (!receiveTaskId) return;
+            const completeResponse = await postJson(NDD_COMPLETE_TASK_PATH, JSON.stringify({ receive_task_id: receiveTaskId, options: {} }));
+            if (completeResponse.ok) {
+                const completeData = await completeResponse.json();
+                if (completeData.retcode === 0) {
+                    document.documentElement.dataset.nddReceiveTaskId = '';
+                }
+            }
+        } catch (error) {
+            console.warn('NDD: task 完成時發生錯誤', error);
+        }
+    }
+
+    document.addEventListener('ndd-complete-task', () => {
+        completeNDDTask();
+    });
+
+    // 提示框：只用自己的 #extension-custom-message（樣式在 content.css），文字用 textContent
+    function showCustomMessage(text, iconType) {
+        if (messageTimeoutId) clearTimeout(messageTimeoutId);
+        const type = iconType === 'error' ? 'error' : iconType === 'success' ? 'success' : 'info';
+        let box = document.getElementById('extension-custom-message');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'extension-custom-message';
+            box.setAttribute('role', 'status');
+            (document.body || document.documentElement).appendChild(box);
+        }
+        box.className = 'sat-toast sat-toast--' + type;
+        const icon = document.createElement('span');
+        icon.className = 'sat-toast__icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = type === 'success' ? '✓' : type === 'error' ? '!' : 'i';
+        const msg = document.createElement('span');
+        msg.className = 'sat-toast__text';
+        msg.textContent = String(text == null ? '' : text);
+        box.replaceChildren(icon, msg);
+        box.hidden = false;
+
+        if (type === 'success') playSound(SUCCESS_SOUND_URL);
+        else if (type === 'error') playSound(FAILURE_SOUND_URL);
+
+        messageTimeoutId = setTimeout(() => {
+            box.hidden = true;
+        }, 2000);
+    }
+
+    function playSound(url) {
+        try {
+            const p = new Audio(url).play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
+    }
+
+    // 修復期間 SPX 會跳出「無效訂單」：只在修復開始後 3 秒內、只看 SPX 的訊息元素、排除自己的提示
     const observer = new MutationObserver((mutationsList) => {
-        if (!isExpectingInvalidOrderMessage) return;
+        if (Date.now() > expectInvalidUntil) return;
         for (const mutation of mutationsList) {
             for (const node of mutation.addedNodes) {
-                if (node.nodeType === 1 && node.classList && node.classList.contains('ssc-message') && node.textContent.includes('無效訂單')) {
-                    node.style.display = 'none'; 
-                    showCustomMessage("正在嘗試刷件", 'success');
-                    isExpectingInvalidOrderMessage = false; 
-                    return;
-                }
+                if (node.nodeType !== 1 || !node.classList || node.id === 'extension-custom-message') continue;
+                if (!node.classList.contains('ssc-message') && !node.classList.contains('ssc-react-message')) continue;
+                if (!String(node.textContent || '').includes('無效訂單')) continue;
+                node.style.display = 'none';
+                showCustomMessage('正在嘗試刷件', 'success');
+                expectInvalidUntil = 0;
+                return;
             }
         }
     });
@@ -177,18 +236,9 @@
     }
     observeBodyWhenReady();
 
-    async function getFeatureStateAsync() {
-        const data = document.documentElement.dataset.extensionFeatures;
-        if (data) return JSON.parse(data);
-        await new Promise(resolve => setTimeout(resolve, 50));
-        const finalData = document.documentElement.dataset.extensionFeatures;
-        return finalData ? JSON.parse(finalData) : featureStates;
-    }
-
     async function fetchValidDrtId() {
         try {
-            const checkUrl = 'https://sp.spx.shopee.tw/sp-api/point/dop/receive_task/create_check?task_type=0';
-            const checkResponse = await originalFetch(checkUrl, { method: 'GET' });
+            const checkResponse = await originalFetch(DRT_CREATE_CHECK_PATH, { method: 'GET', credentials: 'include' });
             if (checkResponse.ok) {
                 const checkData = await checkResponse.json();
                 if (checkData.retcode === 0 && checkData.data) {
@@ -196,12 +246,7 @@
                     if (taskId) return taskId;
                 }
             }
-            const createUrl = 'https://sp.spx.shopee.tw/sp-api/point/dop/receive_task/create';
-            const createResponse = await originalFetch(createUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ task_type: 0 })
-            });
+            const createResponse = await postJson(DRT_CREATE_PATH, JSON.stringify({ task_type: 0 }));
             if (createResponse.ok) {
                 const createData = await createResponse.json();
                 if (createData.retcode === 0 && createData.data && createData.data.task_id) {
@@ -216,330 +261,170 @@
 
     async function fetchValidNDDTaskId() {
         try {
-            console.log('NDD: 正在創建新的 task...');
-            console.log('NDD: 使用 URL:', NDD_CREATE_TASK_URL);
-            const createResponse = await originalFetch(NDD_CREATE_TASK_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({})
-            });
-            console.log('NDD: create API 回應狀態:', createResponse.status);
+            const createResponse = await postJson(NDD_CREATE_TASK_PATH, JSON.stringify({}));
             if (createResponse.ok) {
                 const createData = await createResponse.json();
-                console.log('NDD: create API 回應數據:', createData);
                 if (createData.retcode === 0 && createData.data && createData.data.receive_task_id) {
-                    console.log('NDD: 成功創建 task_id:', createData.data.receive_task_id);
                     return createData.data.receive_task_id;
-                } else {
-                    console.log('NDD: create API 回應格式錯誤或失敗');
-                    console.log('NDD: retcode:', createData.retcode);
-                    console.log('NDD: data:', createData.data);
                 }
-            } else {
-                console.log('NDD: create API 請求失敗');
-                const errorText = await createResponse.text();
-                console.log('NDD: 錯誤回應內容:', errorText);
             }
             return null;
         } catch (error) {
-            console.error('NDD: fetchValidNDDTaskId 發生錯誤:', error);
             return null;
         }
     }
 
-    async function performNDDFixAndRetry(originalBody) {
-        console.log('NDD: 開始執行 NDD 修復和重試');
-        console.log('NDD: 原始請求體:', originalBody);
-        console.log('NDD: 檢查是否應該創建新的 task');
-        console.log('NDD: 當前 dataset 狀態:', Object.keys(document.documentElement.dataset || {}));
-        console.log('NDD: dataset.nddReceiveTaskId 當前值:', document.documentElement.dataset.nddReceiveTaskId);
-        
-        let shipmentId = null;
+    async function performNDDFixAndRetry(originalBody, shipmentId) {
         try {
-            const requestBody = JSON.parse(originalBody);
-            console.log('NDD: 解析後的請求體:', requestBody);
-            shipmentId = requestBody.shipment_id;
-            console.log('NDD: 解析到的 shipment_id:', shipmentId);
-            console.log('NDD: shipment_id 是否為空:', !shipmentId);
-            console.log('NDD: shipment_id 是否已在重試中:', retryingShipmentIds.has(shipmentId));
-            console.log('NDD: 當前重試中的 shipment_ids:', Array.from(retryingShipmentIds));
-            if (!shipmentId) {
-                console.log('NDD: shipment_id 無效，返回失敗');
-                return { success: false };
-            }
-            if (retryingShipmentIds.has(shipmentId)) {
-                console.log('NDD: shipment_id 已在重試中，清除並繼續');
-                retryingShipmentIds.delete(shipmentId);
-            }
-            
             const firstRetryResult = await performSingleNDDFixAttempt(originalBody, shipmentId);
-            if (firstRetryResult.success) {
-                return firstRetryResult;
-            }
-            
+            if (firstRetryResult.success) return firstRetryResult;
             await new Promise(resolve => setTimeout(resolve, 1000));
-            showCustomMessage("第一次NDD修復失敗，正在進行第二次嘗試...", 'success');
-            
-            const secondRetryResult = await performSingleNDDFixAttempt(originalBody, shipmentId);
-            return secondRetryResult;
-            
+            showCustomMessage('第一次NDD修復失敗，正在進行第二次嘗試...', 'success');
+            return await performSingleNDDFixAttempt(originalBody, shipmentId);
         } catch (error) {
             return { success: false };
         }
     }
 
     async function performSingleNDDFixAttempt(originalBody, shipmentId) {
-        console.log('NDD: 開始執行單次修復嘗試，shipment_id:', shipmentId);
-
-        let receiveTaskId = null;
-        console.log('NDD: 檢查現有的 task_id 在 dataset 中');
-        console.log('NDD: document 對象是否存在:', typeof document !== 'undefined');
-        console.log('NDD: document.documentElement 是否存在:', typeof document.documentElement !== 'undefined');
-        console.log('NDD: dataset 對象是否存在:', typeof document.documentElement.dataset !== 'undefined');
-        
-        if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.nddReceiveTaskId && document.documentElement.dataset.nddReceiveTaskId.trim() !== '') {
-            receiveTaskId = document.documentElement.dataset.nddReceiveTaskId;
-            console.log('NDD: 使用現有的 task_id:', receiveTaskId);
-        } else {
-            console.log('NDD: 沒有現有的 task_id，準備創建新的');
-            console.log('NDD: dataset.nddReceiveTaskId 的值:', document.documentElement.dataset.nddReceiveTaskId);
-            console.log('NDD: dataset 的所有屬性:', Object.keys(document.documentElement.dataset || {}));
-            console.log('NDD: 開始調用 fetchValidNDDTaskId()');
-
+        let receiveTaskId = document.documentElement.dataset.nddReceiveTaskId;
+        if (!receiveTaskId || !receiveTaskId.trim()) {
             receiveTaskId = await fetchValidNDDTaskId();
-            console.log('NDD: fetchValidNDDTaskId() 返回結果:', receiveTaskId);
-            
-            if (!receiveTaskId) {
-                console.log('NDD: 創建 task_id 失敗，返回失敗');
-                return { success: false };
-            }
-            
-            console.log('NDD: 成功獲取到新的 task_id:', receiveTaskId);
+            if (!receiveTaskId) return { success: false };
         }
-        
-        const addOrderBody = {
+
+        const addResponse = await postJson(NDD_ADD_ORDER_PATH, JSON.stringify({
             receive_task_id: receiveTaskId,
             shipment_id: shipmentId,
-            scene: "forward_dropoff"
-        };
-        
-        console.log('NDD: 發送 add order 請求，數據:', addOrderBody);
-        
-        const addResponse = await originalFetch(NDD_ADD_ORDER_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(addOrderBody)
-        });
+            scene: 'forward_dropoff'
+        }));
         if (!addResponse.ok) return { success: false };
-
 
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
 
-        const originalUrl = 'https://sp.spx.shopee.tw' + ADD_ORDER_URL_PART;
-        const retryResponse = await originalFetch(originalUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: originalBody
-        });
-
-        if (retryResponse.ok) {
-            const retryResponseText = await retryResponse.text();
-            const retryResponseData = JSON.parse(retryResponseText);
-            
-            if (retryResponseData.retcode === INVALID_ORDER_RETCODE) {
-                return { success: false }; 
-            } else {
-                setTimeout(() => {
-                    const successBox = document.querySelector('.ssc-message.ssc-message-success:not([style*="display: none"])');
-                    showCustomMessage(successBox ? "已成功自動刷件，並裝箱(NDD模式)" : "已自動刷件(NDD模式)", 'success');
-                }, 50);
-
-                console.log('NDD: 準備存儲 receive_task_id 到 dataset');
-                console.log('NDD: receive_task_id 值:', receiveTaskId);
-                console.log('NDD: document 對象是否存在:', typeof document !== 'undefined');
-                console.log('NDD: document.documentElement 是否存在:', typeof document.documentElement !== 'undefined');
-                console.log('NDD: 存儲前 dataset 的所有屬性:', Object.keys(document.documentElement.dataset || {}));
-                
-                if (typeof document !== 'undefined' && document.documentElement) {
-                    document.documentElement.dataset.nddReceiveTaskId = receiveTaskId;
-                    console.log('NDD: 已將 receive_task_id 存儲到 dataset:', receiveTaskId);
-                    console.log('NDD: 確認 dataset.nddReceiveTaskId 已設置:', document.documentElement.dataset.nddReceiveTaskId);
-                    console.log('NDD: 存儲後 dataset 的所有屬性:', Object.keys(document.documentElement.dataset));
-                    console.log('NDD: 存儲後 dataset 的 NDD 相關屬性:', Object.keys(document.documentElement.dataset).filter(key => key.includes('NDD')));
-                } else {
-                    console.log('NDD: document 對象不可用，無法存儲 receive_task_id');
-                }
-                return { success: true, responseText: retryResponseText, receiveTaskId };
-            }
-        }
-        return { success: false };
+        const retryResponse = await postJson(ADD_ORDER_PATH, originalBody);
+        if (!retryResponse.ok) return { success: false };
+        const retryResponseText = await retryResponse.text();
+        if (retcodeOf(retryResponseText) === INVALID_ORDER_RETCODE) return { success: false };
+        setTimeout(() => {
+            showCustomMessage('已自動刷件(NDD模式)', 'success');
+        }, 50);
+        document.documentElement.dataset.nddReceiveTaskId = receiveTaskId;
+        return { success: true, responseText: retryResponseText, receiveTaskId };
     }
 
     async function performSingleFixAttempt(originalBody, shipmentId) {
-            const receiveTaskId = await fetchValidDrtId();
-            if (!receiveTaskId) return { success: false };
-            
-            const receiveTaskUrl = 'https://sp.spx.shopee.tw/sp-api/point/dop/receive_task/order/add';
-            const receiveTaskBody = { order_id: shipmentId, receive_task_id: receiveTaskId };
-            const fixResponse = await originalFetch(receiveTaskUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(receiveTaskBody)
-            });
-            if (!fixResponse.ok) return { success: false };
+        const receiveTaskId = await fetchValidDrtId();
+        if (!receiveTaskId) return { success: false };
 
-            const completeTaskUrl = 'https://sp.spx.shopee.tw/sp-api/point/dop/receive_task/complete';
-            const completeTaskBody = {
-                esf_flag: false,
-                receive_task_id: receiveTaskId,
-                operation_info: { operation_mode: 2, operation_device: 1 }
-            };
-            const completeResponse = await originalFetch(completeTaskUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(completeTaskBody)
-            });
-            if (!completeResponse.ok) return { success: false };
+        const fixResponse = await postJson(DRT_ADD_ORDER_PATH, JSON.stringify({ order_id: shipmentId, receive_task_id: receiveTaskId }));
+        if (!fixResponse.ok) return { success: false };
 
-            await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
+        const completeResponse = await postJson(DRT_COMPLETE_PATH, JSON.stringify({
+            esf_flag: false,
+            receive_task_id: receiveTaskId,
+            operation_info: { operation_mode: 2, operation_device: 1 }
+        }));
+        if (!completeResponse.ok) return { success: false };
 
-            const originalUrl = 'https://sp.spx.shopee.tw' + ADD_ORDER_URL_PART;
-            const retryResponse = await originalFetch(originalUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: originalBody
-            });
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
 
-            if (retryResponse.ok) {
-                const retryResponseText = await retryResponse.text();
-                const retryResponseData = JSON.parse(retryResponseText);
-                
-                if (retryResponseData.retcode === INVALID_ORDER_RETCODE) {
-                    return { success: false }; 
-                } else {
-                    setTimeout(() => {
-                        const successBox = document.querySelector('.ssc-message.ssc-message-success:not([style*="display: none"])');
-                        showCustomMessage(successBox ? "已成功自動刷件，並裝箱" : "已自動刷件", 'success');
-                    }, 50);
-                    return { success: true, responseText: retryResponseText };
-                }
-            }
-            return { success: false };
+        const retryResponse = await postJson(ADD_ORDER_PATH, originalBody);
+        if (!retryResponse.ok) return { success: false };
+        const retryResponseText = await retryResponse.text();
+        if (retcodeOf(retryResponseText) === INVALID_ORDER_RETCODE) return { success: false };
+        setTimeout(() => {
+            showCustomMessage('已自動刷件', 'success');
+        }, 50);
+        return { success: true, responseText: retryResponseText };
     }
 
     async function performToAutoScan(responseBody) {
+        let toNumbers = [];
         try {
             const data = JSON.parse(responseBody);
-            const toNumbers = data?.data?.success_list?.map(item => item.to_number).filter(Boolean);
-
-            if (!toNumbers || toNumbers.length === 0) return;
-
-            showCustomMessage("列印成功，並自動刷取", 'success');
-            
-            for (const to_number of toNumbers) {
-                await originalFetch(SCAN_TO_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ to_number })
-                });
-            }
-        } catch (e) {}
-    }
-
-    async function performFixAndRetry(originalBody) {
-        let shipmentId = null;
-        try {
-            const requestBody = JSON.parse(originalBody);
-            shipmentId = requestBody.shipment_id;
-            if (!shipmentId || retryingShipmentIds.has(shipmentId)) return { success: false };
-            
-            retryingShipmentIds.add(shipmentId);
-            
-            const localStates = await getFeatureStateAsync();
-            console.log('NDD: 當前功能狀態:', localStates);
-            let retryResult;
-            
-            if (localStates.featureNextDayNDDModeEnabled) {
-                console.log('NDD: 檢測到 NDD 模式已啟用，使用 NDD 修復邏輯');
-
-                retryResult = await performNDDFixAndRetry(originalBody);
-            } else {
-                console.log('NDD: NDD 模式未啟用，使用原始修復邏輯');
-
-                const firstRetryResult = await performSingleFixAttempt(originalBody, shipmentId);
-                if (firstRetryResult.success) {
-                    return firstRetryResult;
-                }
-                
-
-                await new Promise(resolve => setTimeout(resolve, 1000));
-                showCustomMessage("第一次修復失敗，正在進行第二次嘗試...", 'success');
-                
-                retryResult = await performSingleFixAttempt(originalBody, shipmentId);
-            }
-            
-            return retryResult;
-            
-        } catch (error) {
-            return { success: false };
-        } finally {
-            if (shipmentId) {
-                console.log('NDD: 清理 retryingShipmentIds，移除:', shipmentId);
-                retryingShipmentIds.delete(shipmentId);
-                console.log('NDD: 清理後 retryingShipmentIds:', Array.from(retryingShipmentIds));
-            }
+            toNumbers = ((data && data.data && data.data.success_list) || []).map(item => item && item.to_number).filter(n => n && !isNakedBox(n));
+        } catch (e) {
+            return;
+        }
+        if (toNumbers.length === 0) return;
+        showCustomMessage('列印成功，並自動刷取', 'success');
+        for (const to_number of toNumbers) {
+            const id = 'toscan-' + (++repairSeq) + '-' + Date.now();
+            emitRepair('repair-start', id, SCAN_TO_PATH, { to_number });
+            let ok = false;
+            let retcode = -1;
+            try {
+                const r = await postJson(SCAN_TO_PATH, JSON.stringify({ to_number }));
+                const text = r.ok ? await r.text() : '';
+                retcode = retcodeOf(text);
+                ok = r.ok && retcode === 0;
+            } catch (e) {}
+            emitRepair('repair-end', id, SCAN_TO_PATH, { ok, retcode, to_number });
         }
     }
 
-    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    async function performFixAndRetry(originalBody) {
+        const shipmentId = shipmentIdOf(originalBody);
+        if (!shipmentId || isNakedBox(shipmentId) || retryingShipmentIds.has(shipmentId)) return { success: false };
+        retryingShipmentIds.add(shipmentId);
+        try {
+            if (currentStates().featureNextDayNDDModeEnabled) {
+                return await performNDDFixAndRetry(originalBody, shipmentId);
+            }
+            const firstRetryResult = await performSingleFixAttempt(originalBody, shipmentId);
+            if (firstRetryResult.success) return firstRetryResult;
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            showCustomMessage('第一次修復失敗，正在進行第二次嘗試...', 'success');
+            return await performSingleFixAttempt(originalBody, shipmentId);
+        } catch (error) {
+            return { success: false };
+        } finally {
+            retryingShipmentIds.delete(shipmentId);
+        }
+    }
+
+    XMLHttpRequest.prototype.open = function(method, url) {
         this._requestMethod = method;
         this._requestUrl = url;
         return originalXhrOpen.apply(this, arguments);
     };
 
-    XMLHttpRequest.prototype.send = async function(body) {
-        const localStates = await getFeatureStateAsync();
-        if (!localStates.masterEnabled) return originalXhrSend.apply(this, arguments);
-
-        if (this._requestUrl && this._requestMethod.toUpperCase() === 'POST') {
-            
-            if (localStates.featureNextDayAutoScanEnabled && this._requestUrl.includes(ADD_ORDER_URL_PART)) {
-                console.log('NDD: XHR 攔截到 ADD_ORDER 請求');
-                const originalXhr = this;
+    // 同步：不 await 任何東西，回傳值跟原本的 send 一樣
+    XMLHttpRequest.prototype.send = function(body) {
+        const localStates = currentStates();
+        const method = String(this._requestMethod || '').toUpperCase();
+        if (localStates.masterEnabled && this._requestUrl && method === 'POST') {
+            const path = pathOf(this._requestUrl);
+            if (localStates.featureNextDayAutoScanEnabled && path === ADD_ORDER_PATH) {
+                const xhr = this;
                 const originalOnReadyStateChange = this.onreadystatechange;
+                // 已知問題（KI-1）：axios 用 onloadend 讀回應，這裡改寫的回應它讀不到；播報以 repair 事件為準
                 this.onreadystatechange = async function() {
-                    if (originalXhr.readyState === 4) {
+                    if (xhr.readyState === 4) {
                         try {
-                            const responseData = JSON.parse(originalXhr.responseText);
-                            console.log('NDD: XHR 回應數據:', responseData);
+                            const responseData = JSON.parse(xhr.responseText);
                             if (responseData.retcode === INVALID_ORDER_RETCODE) {
-                                console.log('NDD: 檢測到無效訂單錯誤，開始重試');
-                                isExpectingInvalidOrderMessage = true;
-                                const retryResult = await performFixAndRetry(body);
+                                expectInvalidUntil = Date.now() + INVALID_MSG_WINDOW_MS;
+                                const retryResult = await repairWithEvents(typeof body === 'string' ? body : '');
                                 if (retryResult.success) {
-                                    Object.defineProperty(originalXhr, 'responseText', { value: retryResult.responseText, writable: true });
-                                    Object.defineProperty(originalXhr, 'status', { value: 200, writable: true });
-                                    Object.defineProperty(originalXhr, 'statusText', { value: 'OK', writable: true });
+                                    Object.defineProperty(xhr, 'responseText', { value: retryResult.responseText, writable: true });
+                                    Object.defineProperty(xhr, 'status', { value: 200, writable: true });
+                                    Object.defineProperty(xhr, 'statusText', { value: 'OK', writable: true });
                                 }
                             }
                         } catch (e) {}
                     }
                     if (originalOnReadyStateChange) {
-                        originalOnReadyStateChange.apply(originalXhr, arguments);
+                        originalOnReadyStateChange.apply(xhr, arguments);
                     }
                 };
             }
-            
-            if (localStates.featureToAutoScanEnabled && this._requestUrl.includes(PRINT_TO_URL_PART)) {
-                const originalOnLoad = this.onload;
-                this.onload = function(event) {
-                    if (this.status === 200) {
-                        performToAutoScan(this.responseText);
-                    }
-                    if (originalOnLoad) {
-                        originalOnLoad.apply(this, arguments);
-                    }
-                };
+
+            if (localStates.featureToAutoScanEnabled && path === PRINT_TO_PATH) {
+                this.addEventListener('load', function() {
+                    if (this.status === 200) performToAutoScan(this.responseText);
+                });
             }
         }
         return originalXhrSend.apply(this, arguments);
@@ -547,25 +432,21 @@
 
     window.fetch = async function(...args) {
         const [urlOrRequest, config] = args;
-        const localStates = await getFeatureStateAsync();
-        const isEnabled = localStates.masterEnabled;
-        const url = (typeof urlOrRequest === 'string') ? urlOrRequest : urlOrRequest.url;
-        const method = (config?.method || urlOrRequest?.method)?.toUpperCase();
+        const localStates = currentStates();
+        const url = (typeof urlOrRequest === 'string' || urlOrRequest instanceof URL) ? String(urlOrRequest) : (urlOrRequest && urlOrRequest.url) || '';
+        const method = String((config && config.method) || (urlOrRequest && urlOrRequest.method) || 'GET').toUpperCase();
 
-        if (isEnabled && method === 'POST') {
-            if (localStates.featureNextDayAutoScanEnabled && url.includes(ADD_ORDER_URL_PART)) {
-                console.log('NDD: Fetch 攔截到 ADD_ORDER 請求');
+        if (localStates.masterEnabled && method === 'POST') {
+            const path = pathOf(url);
+            if (localStates.featureNextDayAutoScanEnabled && path === ADD_ORDER_PATH) {
                 try {
                     const request = new Request(urlOrRequest, config);
                     const requestClone = request.clone();
                     const response = await originalFetch(request);
-                    const responseClone = response.clone();
-                    const responseData = await responseClone.json();
-                    console.log('NDD: Fetch 回應數據:', responseData);
+                    const responseData = await response.clone().json();
                     if (responseData.retcode === INVALID_ORDER_RETCODE) {
-                        console.log('NDD: Fetch 檢測到無效訂單錯誤，開始重試');
-                        isExpectingInvalidOrderMessage = true;
-                        const retryResult = await performFixAndRetry(await requestClone.text());
+                        expectInvalidUntil = Date.now() + INVALID_MSG_WINDOW_MS;
+                        const retryResult = await repairWithEvents(await requestClone.text());
                         if (retryResult.success) {
                             return new Response(retryResult.responseText, { status: 200, statusText: 'OK', headers: response.headers });
                         }
@@ -575,19 +456,15 @@
                     return originalFetch(urlOrRequest, config);
                 }
             }
-            
-            if (localStates.featureToAutoScanEnabled && url.includes(PRINT_TO_URL_PART)) {
+
+            if (localStates.featureToAutoScanEnabled && path === PRINT_TO_PATH) {
                 const response = await originalFetch(urlOrRequest, config);
                 if (response.ok) {
-                    const clonedResponse = response.clone();
-                    const responseBody = await clonedResponse.text();
-                    performToAutoScan(responseBody);
+                    response.clone().text().then(performToAutoScan, () => {});
                 }
                 return response;
             }
         }
         return originalFetch(...args);
     };
-
-
 })();

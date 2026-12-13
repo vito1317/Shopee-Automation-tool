@@ -1,24 +1,28 @@
-const FEATURE_KEYS = [
-    'masterEnabled',
-    'featureFileScanEnabled',
-    'featureQueueingEnabled',
-    'featureQueueingAction',
-    'featureNextDayEnabled',
-    'featureNextDayAutoStartEnabled',
-    'featureCheckoutEnabled',
-    'featureCheckoutAction',
-    'featureOneItemPerBoxEnabled',
-    'featureTTSEnabled',
-    'featureTTSLocationEnabled',
-    'featureTTSAmountEnabled',
-    'featureTTSAppearanceEnabled',
-    'featureNextDayAutoScanEnabled',
-    'featureToAutoScanEnabled'
-];
+// background.js — 午夜重設、報到機營業時間鬧鐘、分頁數、瀏覽器列印備援頁、包裹外觀（offscreen／v3）
+// 設定表（唯一的預設值來源）與營業時間計算跟 content script 共用。
+if (typeof importScripts === 'function') {
+    try {
+        importScripts('core/settings.js', 'shared/kiosk-hours.js');
+    } catch (e) {
+        console.warn('[background] 無法載入共用模組', e);
+    }
+}
+
+// 午夜重設的清單（＝舊版 FEATURE_KEYS ＋ featureMultiStoreDashboard），由設定表的 resetAtMidnight 產生
+const FEATURE_KEYS = (self.SatSettings && typeof self.SatSettings.midnightKeys === 'function')
+    ? self.SatSettings.midnightKeys()
+    : ['masterEnabled'];
 
 const MIDNIGHT_ALARM = 'disableFeaturesAtMidnight';
 const KIOSK_CLOSE_ALARM = 'kioskCloseAtNight';
 const KIOSK_OPEN_ALARM = 'kioskOpenInMorning';
+const KIOSK_KEYS = ['kioskModeEnabled', 'kioskClosingNotice', 'kioskOpenTime', 'kioskCloseTime'];
+const SPX_TAB_PATTERNS = ['https://sp.spx.shopee.tw/*'];
+
+function settingDefault(key, fallback) {
+    const meta = self.SatSettings && self.SatSettings.meta(key);
+    return meta ? meta.default : fallback;
+}
 
 function disableAllFeatures() {
     const statesToSave = {};
@@ -38,19 +42,56 @@ function getScheduledTime(hour, minute) {
     return time.getTime();
 }
 
-function scheduleKioskAlarms(isKioskEnabled) {
-    chrome.alarms.clear(KIOSK_CLOSE_ALARM);
-    chrome.alarms.clear(KIOSK_OPEN_ALARM);
+function syncGet(keys) {
+    return new Promise(resolve => {
+        try {
+            const r = chrome.storage.sync.get(keys, data => resolve(data || {}));
+            if (r && typeof r.then === 'function') r.then(d => resolve(d || {}), () => resolve({}));
+        } catch (e) {
+            resolve({});
+        }
+    });
+}
 
-    if (isKioskEnabled) {
-        chrome.alarms.create(KIOSK_CLOSE_ALARM, { when: getScheduledTime(22, 30), periodInMinutes: 24 * 60 });
-        chrome.alarms.create(KIOSK_OPEN_ALARM, { when: getScheduledTime(11, 30), periodInMinutes: 24 * 60 });
-    }
+// 報到機設定（未存過的 key 照設定表預設）
+async function readKioskSettings() {
+    const data = await syncGet(KIOSK_KEYS);
+    const out = {};
+    KIOSK_KEYS.forEach(k => {
+        const v = data[k] === undefined ? settingDefault(k, undefined) : data[k];
+        out[k] = self.SatSettings ? self.SatSettings.clamp(k, v) : v;
+    });
+    return out;
+}
+
+function nextAt(hhmm, fallback) {
+    const H = self.SatKioskHours;
+    const at = H ? H.nextOccurrence(Date.now(), hhmm) : null;
+    if (at) return at;
+    const [h, m] = String(fallback).split(':').map(Number);
+    return getScheduledTime(h, m);
+}
+
+// 鬧鐘只負責「叫 content 端重新計算」；遮罩要不要顯示以 content 端（features/kiosk.js）計算為準
+async function scheduleKioskAlarms() {
+    await Promise.all([chrome.alarms.clear(KIOSK_CLOSE_ALARM), chrome.alarms.clear(KIOSK_OPEN_ALARM)].map(p => Promise.resolve(p).catch(() => {})));
+    const s = await readKioskSettings();
+    if (!s.kioskModeEnabled || !s.kioskClosingNotice) return;
+    if (s.kioskOpenTime === s.kioskCloseTime) return; // 24 小時營業
+    chrome.alarms.create(KIOSK_CLOSE_ALARM, { when: nextAt(s.kioskCloseTime, '22:30') });
+    chrome.alarms.create(KIOSK_OPEN_ALARM, { when: nextAt(s.kioskOpenTime, '11:30') });
+}
+
+async function isKioskClosedNow() {
+    const s = await readKioskSettings();
+    if (!s.kioskModeEnabled || !s.kioskClosingNotice || !self.SatKioskHours) return false;
+    const st = self.SatKioskHours.kioskState(Date.now(), s.kioskOpenTime, s.kioskCloseTime, 0);
+    return !st.open;
 }
 
 async function sendMessageToShopeeTabs(message) {
     try {
-        const tabs = await chrome.tabs.query({ url: "https://sp.spx.shopee.tw/*" });
+        const tabs = await chrome.tabs.query({ url: SPX_TAB_PATTERNS });
         if (!tabs || tabs.length === 0) {
             return false;
         }
@@ -73,10 +114,10 @@ async function sendMessageToShopeeTabs(message) {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name === MIDNIGHT_ALARM) {
         disableAllFeatures();
-    } else if (alarm.name === KIOSK_CLOSE_ALARM) {
-        await sendMessageToShopeeTabs({ action: 'showKioskOverlay' });
-    } else if (alarm.name === KIOSK_OPEN_ALARM) {
-        await sendMessageToShopeeTabs({ action: 'hideKioskOverlay' });
+    } else if (alarm.name === KIOSK_CLOSE_ALARM || alarm.name === KIOSK_OPEN_ALARM) {
+        await sendMessageToShopeeTabs({ action: 'kioskRecheck' });
+        // 時間可以設定，所以每次觸發後重新排下一次
+        await scheduleKioskAlarms();
     }
 });
 
@@ -92,19 +133,36 @@ chrome.runtime.onInstalled.addListener((details) => {
     }
 
     chrome.alarms.create(MIDNIGHT_ALARM, { when: getScheduledTime(0, 0), periodInMinutes: 24 * 60 });
-    
-    chrome.storage.sync.get('kioskModeEnabled', ({ kioskModeEnabled }) => {
-        scheduleKioskAlarms(!!kioskModeEnabled);
-    });
+    scheduleKioskAlarms();
 });
 
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { scheduleKioskAlarms(); });
+
 chrome.storage.onChanged.addListener((changes, namespace) => {
-    if (namespace === 'sync' && changes.kioskModeEnabled) {
-        scheduleKioskAlarms(changes.kioskModeEnabled.newValue);
+    if (namespace === 'sync' && KIOSK_KEYS.some(k => changes[k])) {
+        scheduleKioskAlarms();
     }
 });
 
+function countSpxTabs(sender) {
+    return chrome.tabs.query({ url: SPX_TAB_PATTERNS }).then(tabs => ({
+        count: (tabs || []).length,
+        tabId: sender && sender.tab && sender.tab.id != null ? sender.tab.id : null
+    }));
+}
+
+function openPrintJob(msg) {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const job = { html: String(msg.html || ''), title: String(msg.title || '列印'), ts: Date.now() };
+    return Promise.resolve(chrome.storage.session.set({ ['satPrintJob:' + id]: job }))
+        .then(() => chrome.tabs.create({ url: chrome.runtime.getURL('print.html#' + id) }))
+        .then(() => ({ ok: true, id }));
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!request || request.target === 'offscreen') return false;
+    // 只接受本擴充自己的頁面／content script
+    if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return false;
     if (request.action === 'toggleTestOverlay') {
         (async () => {
             const success = await sendMessageToShopeeTabs({ action: 'toggleKioskOverlay' });
@@ -112,23 +170,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         })();
         return true;
     } else if (request.action === 'checkKioskStatus') {
-        chrome.storage.sync.get('kioskModeEnabled', ({ kioskModeEnabled }) => {
-            if (kioskModeEnabled) {
-                const now = new Date();
-                const openTime = new Date();
-                openTime.setHours(11, 30, 0, 0); 
-                const closeTime = new Date();
-                closeTime.setHours(22, 30, 0, 0);
-
-                const isOpen = now >= openTime && now < closeTime;
-                
-                sendResponse({ show: !isOpen });
-            } else {
-                sendResponse({ show: false });
-            }
-        });
+        isKioskClosedNow().then(show => sendResponse({ show }), () => sendResponse({ show: false }));
+        return true;
+    } else if (request.action === 'spx:tabCount' || request.type === 'spx:tabCount') {
+        countSpxTabs(sender).then(sendResponse, () => sendResponse({ count: null, tabId: null }));
+        return true;
+    } else if (request.action === 'satPrintJob') {
+        openPrintJob(request).then(sendResponse, (e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
         return true;
     }
+    return false;
 });
 
 // ---- 包裹外觀：offscreen 文件在本機分析照片；v3 只用物流單號查店內拍照結果 ----

@@ -1,7 +1,7 @@
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     padding: 10px 15px;
-    width: 280px; 
+    width: 300px;
     background-color: #f9fafb;
 }
 
@@ -95,7 +95,7 @@ h4 {
     padding: 12px;
     border-top: 1px solid #e5e7eb;
     background-color: #f9fafb;
-    max-height: 500px;
+    max-height: 2400px;
     overflow: hidden;
     transition: max-height 0.3s ease-in-out, padding 0.3s ease-in-out;
 }
@@ -263,3 +263,78 @@ input:checked + .slider:before {
 
 .v3-status.ok { color: #047857; }
 .v3-status.error { color: #b91c1c; }
+
+/* ---------- v6.38：依設定表產生的設定列 ---------- */
+.sub-sub-setting {
+    padding-left: 40px;
+}
+
+.sat-input {
+    width: 92px;
+    padding: 3px 5px;
+    border: 1px solid #d1d5db;
+    border-radius: 5px;
+    font-size: 0.85em;
+    background: #fff;
+    color: #111827;
+    flex-shrink: 0;
+}
+
+.sat-input--num { width: 64px; }
+
+select.sat-input { width: 120px; }
+
+.sat-readonly {
+    font-size: 0.8em;
+    color: #6b7280;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sat-advanced {
+    margin-top: 4px;
+    border-top: 1px dashed #e5e7eb;
+    padding-top: 4px;
+}
+
+.sat-advanced > summary {
+    cursor: pointer;
+    font-size: 0.8em;
+    color: #6b7280;
+    padding: 4px 0;
+}
+
+#kioskCard .feature-card__body button,
+.sat-actions button,
+.sat-footer button {
+    width: 100%;
+    margin-top: 8px;
+    padding: 7px;
+    border-radius: 6px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+#kioskCard .sat-secondary {
+    background: #e5e7eb;
+    color: #374151;
+    border: none;
+}
+
+.sat-link {
+    background: transparent;
+    color: #2563eb;
+    border: 1px solid #c7d2fe;
+}
+
+.sat-status {
+    margin-top: 6px;
+    font-size: 0.8em;
+    color: #4b5563;
+}
+
+.sat-footer {
+    margin-top: 12px;
+}
