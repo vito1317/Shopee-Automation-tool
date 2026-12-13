@@ -404,16 +404,19 @@ async function turtleOnline() {
     }
 }
 
-async function bgPrintJob(job, fallbackPrinter, localPrinters) {
+async function bgPrintJob(job, localPrinters) {
     const p = (job && job.payload) || {};
     // 收據與 TO／CT 標籤可各選一台印表機（插件設定頁）；沒選才用 SPX 印表機設定
     const { bgPrintReceiptPrinter, bgPrintLabelPrinter } = await chrome.storage.local.get(['bgPrintReceiptPrinter', 'bgPrintLabelPrinter']);
     const label = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) || /^(TO|CT|箱單)/.test(String(job.title || ''));
     const chosen = label ? bgPrintLabelPrinter : bgPrintReceiptPrinter;
-    // SPX 印表機設定是整個門市共用的；這台電腦沒有那台印表機就不用它
+    // 依序：這台選的印表機 → SPX 印表機設定；這台電腦沒有的一律跳過。都沒有就不印，避免印到另一台
     const list = Array.isArray(localPrinters) ? localPrinters : [];
-    const spxDevice = p.device && (!list.length || list.includes(p.device)) ? p.device : '';
-    const device = chosen || spxDevice || fallbackPrinter || undefined;
+    const usable = name => !!name && (!list.length || list.includes(name));
+    const device = [chosen, p.device].find(usable);
+    if (!device) {
+        return { ok: false, message: `這台背景列印站沒有設定${label ? 'TO／CT 標籤' : '收據'}印表機，請到插件設定選好後再重印` };
+    }
     const copies = Number(p.copies) || 1;
     try {
         let j;
@@ -469,7 +472,7 @@ async function bgPrintLoop() {
             const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15 }, 20000);
             if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
             for (const job of (r.data && r.data.jobs) || []) {
-                const res = await bgPrintJob(job, turtle.printers[0], turtle.printers);
+                const res = await bgPrintJob(job, turtle.printers);
                 if (!res.ok) turtleCheckedAt = 0; // 失敗就重新檢查 Turtle
                 await v3Fetch(cfg, '/api/ext/print/jobs/' + Number(job.id) + '/report', { station, ok: res.ok, error: res.ok ? null : String(res.message || '').slice(0, 250) });
             }
