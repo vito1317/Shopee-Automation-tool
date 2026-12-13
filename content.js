@@ -82,6 +82,7 @@ window.addEventListener('DOMContentLoaded', () => {
         featureTTSAmountEnabled: false,
         featureTTSAppearanceEnabled: false,
         featureTTSCabinetCountEnabled: true,
+        featureTTSRecycleSlipEnabled: true,
         featureNextDayAutoScanEnabled: false,
         featureToAutoScanEnabled: false,
         featureNextDayNDDModeEnabled: false,
@@ -788,6 +789,16 @@ window.addEventListener('DOMContentLoaded', () => {
         return phrases;
     }
 
+    const RECYCLE_SLIP_PHRASE = '號碼單請放入回收籃';
+
+    // 每筆結帳只提醒一次，接在這筆第一次播報的最後（換下一筆時 spokenPhrasesThisSession 會清空）
+    function takeRecycleReminder() {
+        if (featureStates.featureTTSRecycleSlipEnabled === false) return [];
+        if (spokenPhrasesThisSession.has(RECYCLE_SLIP_PHRASE)) return [];
+        spokenPhrasesThisSession.add(RECYCLE_SLIP_PHRASE);
+        return [RECYCLE_SLIP_PHRASE];
+    }
+
     function cabinetCountEnabled() {
         return featureStates.featureTTSCabinetCountEnabled !== false;
     }
@@ -847,7 +858,10 @@ window.addEventListener('DOMContentLoaded', () => {
         }
         const items = takeHeldItems();
         items.push(...takeFollowUps());
-        if (items.length > 0) speakTextArray(items);
+        if (items.length > 0) {
+            items.push(...takeRecycleReminder());
+            speakTextArray(items);
+        }
     }
 
     function onAppearanceSettled(trackingNo) {
@@ -1001,6 +1015,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (itemsToSpeakInOrder.length > 0) {
             // 補唸放在最後，不延後金額
             itemsToSpeakInOrder.push(...takeFollowUps());
+            itemsToSpeakInOrder.push(...takeRecycleReminder());
             speakTextArray(itemsToSpeakInOrder);
         }
     }

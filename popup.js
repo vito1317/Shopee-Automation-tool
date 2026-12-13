@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 新選項預設關閉（舊版沒有這個值時不要顯示成開啟）
         featureTTSAppearanceEnabled: { el: document.getElementById('featureTTSAppearanceSwitch'), parent: '#featureTTSSwitch', defaultOff: true },
         featureTTSCabinetCountEnabled: { el: document.getElementById('featureTTSCabinetCountSwitch'), parent: '#featureTTSSwitch' },
+        featureTTSRecycleSlipEnabled: { el: document.getElementById('featureTTSRecycleSlipSwitch'), parent: '#featureTTSSwitch' },
         featureNextDayEnabled: { el: document.getElementById('featureNextDaySwitch'), group: 'packing' },
         featureNextDayAutoStartEnabled: { el: document.getElementById('featureNextDayAutoStartSwitch'), parent: '#featureNextDaySwitch' },
         featureOneItemPerBoxEnabled: { el: document.getElementById('featureOneItemPerBoxSwitch'), parent: '#featureNextDaySwitch' },
