@@ -298,3 +298,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 })();
+
+// 版本號直接讀 manifest，不用每次手動改
+(function () {
+    const el = document.getElementById('extVersion');
+    if (el) el.textContent = 'v' + chrome.runtime.getManifest().version;
+})();
