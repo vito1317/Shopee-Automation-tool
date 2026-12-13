@@ -304,3 +304,27 @@ document.addEventListener('DOMContentLoaded', () => {
     const el = document.getElementById('extVersion');
     if (el) el.textContent = 'v' + chrome.runtime.getManifest().version;
 })();
+
+// 背景列印：收據／標籤印表機（清單向本機 Turtle 取得）
+(function () {
+    const ids = ['bgPrintReceiptPrinter', 'bgPrintLabelPrinter'];
+    const selects = ids.map(id => document.getElementById(id));
+    if (selects.some(s => !s)) return;
+    chrome.storage.local.get(ids, saved => {
+        const fill = printers => {
+            selects.forEach((sel, i) => {
+                const keep = saved[ids[i]] || '';
+                const names = [...new Set([...printers, keep].filter(Boolean))];
+                sel.length = 1;
+                names.forEach(n => sel.add(new Option(n, n)));
+                sel.value = keep;
+            });
+        };
+        fill([]);
+        fetch('https://printproxy.wms.shopeemobile.com:21317/api/health', { cache: 'no-store' })
+            .then(r => r.json())
+            .then(j => fill(((j && j.data && j.data.printers) || []).map(p => (typeof p === 'string' ? p : (p && p.name) || '')).filter(Boolean)))
+            .catch(() => {});
+    });
+    selects.forEach((sel, i) => sel.addEventListener('change', () => chrome.storage.local.set({ [ids[i]]: sel.value })));
+})();

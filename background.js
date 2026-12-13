@@ -406,7 +406,11 @@ async function turtleOnline() {
 
 async function bgPrintJob(job, fallbackPrinter) {
     const p = (job && job.payload) || {};
-    const device = p.device || fallbackPrinter || undefined;
+    // 收據與 TO／CT 標籤可各選一台印表機（插件設定頁）；沒選才用 SPX 印表機設定
+    const { bgPrintReceiptPrinter, bgPrintLabelPrinter } = await chrome.storage.local.get(['bgPrintReceiptPrinter', 'bgPrintLabelPrinter']);
+    const label = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) || /^(TO|CT|箱單)/.test(String(job.title || ''));
+    const chosen = label ? bgPrintLabelPrinter : bgPrintReceiptPrinter;
+    const device = chosen || p.device || fallbackPrinter || undefined;
     const copies = Number(p.copies) || 1;
     try {
         let j;

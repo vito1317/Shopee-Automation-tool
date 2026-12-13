@@ -8,7 +8,7 @@
 <body>
 
     <div class="header">
-        <h3>蝦皮自動化工具 <span id="extVersion">v6.40.1</span></h3>
+        <h3>蝦皮自動化工具 <span id="extVersion">v6.41.0</span></h3>
         <div class="master-control">
             <label class="switch">
                 <input type="checkbox" id="masterSwitch">
@@ -171,6 +171,14 @@
                     <div class="setting" data-parent-group="assistance">
                         <span class="setting-label">背景列印站（不用開列印站網頁，需 v3 連線＋Turtle）</span>
                         <label class="switch"><input type="checkbox" id="featureBgPrintSwitch"><span class="slider round"></span></label>
+                    </div>
+                    <div class="setting sub-setting" data-parent-switch="#featureBgPrintSwitch">
+                        <span class="setting-label">收據印表機</span>
+                        <select id="bgPrintReceiptPrinter"><option value="">依 SPX 設定</option></select>
+                    </div>
+                    <div class="setting sub-setting" data-parent-switch="#featureBgPrintSwitch">
+                        <span class="setting-label">TO／CT 標籤印表機</span>
+                        <select id="bgPrintLabelPrinter"><option value="">依 SPX 設定</option></select>
                     </div>
                     <div class="setting" data-parent-group="assistance">
                         <span class="setting-label">賣家寄件收據批次列印</span>
