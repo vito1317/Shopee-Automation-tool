@@ -411,8 +411,9 @@ async function bgPrintJob(job, localPrinters) {
     const label = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) || /^(TO|CT|箱單)/.test(String(job.title || ''));
     const chosen = label ? bgPrintLabelPrinter : bgPrintReceiptPrinter;
     // 依序：這台選的印表機 → SPX 印表機設定；這台電腦沒有的一律跳過。都沒有就不印，避免印到另一台
-    const list = Array.isArray(localPrinters) ? localPrinters : [];
-    const usable = name => !!name && (!list.length || list.includes(name));
+    // 拿不到這台的印表機清單時，只信任這台自己選的印表機（SPX 設定可能是別台電腦的）
+    const list = Array.isArray(localPrinters) ? localPrinters.filter(Boolean) : [];
+    const usable = name => !!name && (list.length ? list.includes(name) : name === chosen);
     const device = [chosen, p.device].find(usable);
     if (!device) {
         return { ok: false, message: `這台背景列印站沒有設定${label ? 'TO／CT 標籤' : '收據'}印表機，請到插件設定選好後再重印` };
@@ -428,7 +429,12 @@ async function bgPrintJob(job, localPrinters) {
             const pdfTools = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) ? 'xypython' : 'sumatra';
             j = await turtleCall('/api/print', { file_path: p.url, device, width: p.width, height: p.height, begin_page: 0, end_page: 0, scale: 100, orientation: 1, pdf_tools: pdfTools, repeat_times: copies }, 60000);
         }
-        return { ok: !!j && j.retcode === 0, message: (j && j.message) || (j && j.retcode === 0 ? '' : 'Turtle 錯誤') };
+        const ok = !!j && j.retcode === 0;
+        let message = (j && j.message) || (ok ? '' : 'Turtle 錯誤');
+        if (!ok && /can ?not found device/i.test(message)) {
+            message = `這台電腦找不到印表機「${device}」，請到插件設定的「背景列印」選這台的${label ? 'TO／CT 標籤' : '收據'}印表機後再重印`;
+        }
+        return { ok, message };
     } catch (e) {
         return { ok: false, message: e && e.name === 'AbortError' ? '列印逾時' : '連不到 Turtle 列印程式' };
     }
