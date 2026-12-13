@@ -105,9 +105,12 @@
     // 找零：收款視窗的 cash-change 欄位。只有店員已輸入實收金額、且找零不是負數時才回傳。
     function readChange(root) {
         if (readCashInput(root) === '') return null;
-        const item = root.querySelector('.cash-change') || findFieldByLabel(root, /找零|change/i);
+        const item = root.querySelector('.cash-change') || findFieldByLabel(root, /找零|^\s*change\b/i);
         if (!item || !isVisible(item)) return null;
-        const n = parseAmount(fieldValue(item));
+        // SPX 的找零是 disabled 的 <input value>，textContent 是空的 → 先讀 input 的值
+        const input = item.querySelector('input');
+        const raw = input && input.value.trim() !== '' ? input.value : fieldValue(item);
+        const n = parseAmount(raw);
         return n !== null && n >= 0 ? n : null;
     }
 
