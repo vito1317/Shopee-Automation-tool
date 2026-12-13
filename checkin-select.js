@@ -59,11 +59,15 @@
             const use = mine.length ? mine : rows.filter(r => suffix && digits(r.recipient_phone).slice(-3) === suffix);
             for (const r of use) {
                 const tn = String(r.shipment_id || r.scan_tracking_number || '').toUpperCase().trim();
-                if (tn && !seen.has(tn)) seen.set(tn, { tracking: tn, cod: amountOf(r) });
+                if (tn && !seen.has(tn)) seen.set(tn, { tracking: tn, cod: amountOf(r), co: coNums.includes(String(r.co_num || '')) ? String(r.co_num) : '' });
             }
             if (seen.size && mine.length) continue;
         }
-        return [...seen.values()];
+        const parcels = [...seen.values()];
+        // 對不到 co_num（sample 查詢後備）時，全部算在第一張報到單上
+        for (const p of parcels) if (!p.co) p.co = coNums[0] || '';
+        parcels.coNums = coNums;
+        return parcels;
     }
 
     function el(tag, attrs, children) {
@@ -82,8 +86,25 @@
 
     let demo = false; // 預覽模式：假資料，不送出
 
+    let currentGroups = [];
+
+    // 讓蝦皮報到頁接下來的畫面只算勾選的件數與金額
+    function filterSpxScreen(chosen) {
+        const byCo = {};
+        for (const g of currentGroups) {
+            for (const co of g.parcels.coNums || []) byCo[co] = byCo[co] || { count: 0, amount: 0 };
+            for (const p of g.parcels) {
+                if (!p.co) continue;
+                byCo[p.co] = byCo[p.co] || { count: 0, amount: 0 };
+                if (chosen.has(p.tracking)) { byCo[p.co].count += 1; byCo[p.co].amount += p.cod; }
+            }
+        }
+        try { window.dispatchEvent(new CustomEvent('spx-ext-checkin-filter', { detail: JSON.stringify({ byCo }) })); } catch (e) {}
+    }
+
     function save(all, chosen) {
         if (demo) { log('預覽模式：不送出'); return; }
+        if (all.some(p => !chosen.has(p.tracking))) filterSpxScreen(chosen);
         const selected = all.filter(p => chosen.has(p.tracking));
         const unselected = all.filter(p => !chosen.has(p.tracking));
         try {
@@ -187,6 +208,7 @@
             try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
+        currentGroups = groups;
         show(groups);
     });
     log('已載入，開關', enabled ? '開' : '（讀取中）');

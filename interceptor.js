@@ -594,6 +594,44 @@
     function emitCheckPhone(text) {
         try { window.dispatchEvent(new CustomEvent('spx-ext-check-phone', { detail: String(text || '') })); } catch (e) {}
     }
+    // 客人勾選後：把報到頁 Vuex 裡的 check_in_list 件數／金額改成只算勾選的（只影響畫面顯示；
+    // 蝦皮的 confirm_print 只送收件人資訊，不送件數金額）
+    function findCheckInList(root, coSet, depth) {
+        if (!root || typeof root !== 'object' || depth > 6) return null;
+        if (Array.isArray(root.check_in_list) && root.check_in_list.some(r => (r && r.check_in_order_list || []).some(o => coSet.has(String(o && o.co_num))))) {
+            return root.check_in_list;
+        }
+        for (const k of Object.keys(root)) {
+            const v = root[k];
+            if (v && typeof v === 'object' && !(v instanceof Node)) {
+                const hit = findCheckInList(v, coSet, depth + 1);
+                if (hit) return hit;
+            }
+        }
+        return null;
+    }
+    window.addEventListener('spx-ext-checkin-filter', e => {
+        let plan;
+        try { plan = JSON.parse(e.detail); } catch (err) { return; }
+        if (!plan || typeof plan.byCo !== 'object') return;
+        const coSet = new Set(Object.keys(plan.byCo));
+        let store = null;
+        for (const el of document.querySelectorAll('body *')) {
+            const vm = el.__vue__;
+            if (vm && vm.$store) { store = vm.$store; break; }
+        }
+        const list = store && findCheckInList(store.state, coSet, 0);
+        if (!list) return;
+        for (const r of list) {
+            for (const o of (r && r.check_in_order_list) || []) {
+                const v = plan.byCo[String(o && o.co_num)];
+                if (!v) continue;
+                if (typeof o.order_count === 'number') o.order_count = v.count;
+                if (typeof o.total_amount === 'number') o.total_amount = v.amount;
+            }
+        }
+    });
+
     const xhrOpenForCheckin = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
         if (typeof url === 'string' && url.includes(CHECK_PHONE_PART)) {
