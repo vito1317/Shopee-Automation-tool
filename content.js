@@ -195,6 +195,10 @@ window.addEventListener('DOMContentLoaded', () => {
         if (needsCheckoutActionReset && checkoutActionPerformed) {
             checkoutActionPerformed = false;
         }
+        // 換到下一筆取件任務：清掉已播報紀錄，下一位客人同樣的櫃位或金額才會再唸。
+        if (previousUrlWasTarget && isOnTargetUrl && newUrl !== currentUrl) {
+            spokenPhrasesThisSession.clear();
+        }
         currentUrl = newUrl;
     }
 
@@ -524,59 +528,62 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // 店員在「實收現金」輸入時，找零會跟著每個按鍵變動；等輸入停下來再播報，避免唸出中間值。
+    const CASH_INPUT_SETTLE_MS = 900;
+    let lastCashInputAt = 0;
+    let cashInputTimer = null;
+    document.addEventListener('input', (event) => {
+        const target = event.target;
+        if (!target || !target.closest || !target.closest('.cash-received, [class*="form-item"]')) return;
+        if (!window.location.href.startsWith(CHECKOUT_TARGET_URL) || checkoutDataProcessingIntervalId === null) return;
+        lastCashInputAt = Date.now();
+        clearTimeout(cashInputTimer);
+        cashInputTimer = setTimeout(processAndSpeakCheckoutData, CASH_INPUT_SETTLE_MS);
+    }, true);
+
+    // 只靠 class 名稱、欄位標籤和內容格式抓資料（見 checkout-reader.js），不用 Vue 的 data-v 雜湊。
     function processAndSpeakCheckoutData() {
-        const formattedTextElements = document.querySelectorAll('.td-content.td-content-ellipsis');
-        const regex = /^[A-Za-z]-\d{2}$/;
+        const reader = window.SpxCheckoutReader;
+        if (!reader) return;
+        const data = reader.read(document);
+
         const newFormattedTexts = [];
-        formattedTextElements.forEach(el => {
-            const text = el.textContent?.trim();
-            if (text && regex.test(text)) {
-                if (!spokenPhrasesThisSession.has(text)) {
-                    newFormattedTexts.push(text);
-                    spokenPhrasesThisSession.add(text);
-                }
+        data.cabinets.forEach(text => {
+            if (!spokenPhrasesThisSession.has(text)) {
+                newFormattedTexts.push(text);
+                spokenPhrasesThisSession.add(text);
             }
         });
 
-        const spanElements = document.querySelectorAll('span[data-v-445825e8]');
         const newLastThreeDigits = [];
-        spanElements.forEach(el => {
-            const text = el.textContent?.trim();
-            if (text && text.length >= 3) {
-                const lastThree = text.slice(-3);
-                const phrase = "末三碼 " + lastThree;
-                if (!spokenPhrasesThisSession.has(phrase)) {
-                    newLastThreeDigits.push(phrase);
-                    spokenPhrasesThisSession.add(phrase);
-                }
+        data.lastThree.forEach(lastThree => {
+            const phrase = "末三碼 " + lastThree;
+            if (!spokenPhrasesThisSession.has(phrase)) {
+                newLastThreeDigits.push(phrase);
+                spokenPhrasesThisSession.add(phrase);
             }
         });
 
-        const totalCollectionElements = document.querySelectorAll('.total-collection-content');
         const newTotalCollectionValues = [];
-        totalCollectionElements.forEach(el => {
-            const text = el.textContent?.trim();
-            if (text && !isNaN(parseFloat(text))) {
-                const phrase = `總金額 ${text} 元`;
-                if (!spokenPhrasesThisSession.has(phrase)) {
-                    newTotalCollectionValues.push(phrase);
-                    spokenPhrasesThisSession.add(phrase);
-                }
+        if (data.total !== null) {
+            const phrase = `總金額 ${reader.formatAmount(data.total)} 元`;
+            if (!spokenPhrasesThisSession.has(phrase)) {
+                newTotalCollectionValues.push(phrase);
+                spokenPhrasesThisSession.add(phrase);
             }
-        });
+        }
 
-        const changeAmountElements = document.querySelectorAll('span[data-v-09bdac12]');
         const newChangeAmountsToSpeak = [];
-        changeAmountElements.forEach(el => {
-            const text = el.textContent?.trim();
-            if (text && text !== '-') {
-                const phrase = `找 ${text} 元`;
-                if (!spokenPhrasesThisSession.has(phrase)) {
-                    newChangeAmountsToSpeak.push(phrase);
-                    spokenPhrasesThisSession.add(phrase);
-                }
+        const cashInputSettled = Date.now() - lastCashInputAt >= CASH_INPUT_SETTLE_MS - 100;
+        if (data.change !== null && cashInputSettled) {
+            // 同一筆收款，實收金額改了就重新播報找零。
+            const phrase = `找 ${reader.formatAmount(data.change)} 元`;
+            const key = `${phrase}|${data.cashInput}`;
+            if (!spokenPhrasesThisSession.has(key)) {
+                newChangeAmountsToSpeak.push(phrase);
+                spokenPhrasesThisSession.add(key);
             }
-        });
+        }
 
         const itemsToSpeakInOrder = [];
 
