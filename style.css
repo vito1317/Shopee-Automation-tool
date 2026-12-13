@@ -95,7 +95,8 @@ h4 {
     padding: 12px;
     border-top: 1px solid #e5e7eb;
     background-color: #f9fafb;
-    max-height: 500px;
+    /* 輔助功能項目變多了：展開時的高度上限要夠大，不然下面的設定會被切掉 */
+    max-height: 2000px;
     overflow: hidden;
     transition: max-height 0.3s ease-in-out, padding 0.3s ease-in-out;
 }
@@ -114,10 +115,28 @@ h4 {
     padding: 6px 0;
 }
 
+.setting {
+    gap: 8px;
+}
+
 .setting-label {
     font-size: 0.9em;
     color: #374151;
     flex-grow: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* 開關、選單、按鈕不要被長標籤擠掉，也不要撐出 popup 寬度 */
+.setting .switch,
+.setting button {
+    flex-shrink: 0;
+}
+
+.setting select {
+    flex-shrink: 0;
+    max-width: 120px;
+    font-size: 0.85em;
 }
 
 .sub-setting {
