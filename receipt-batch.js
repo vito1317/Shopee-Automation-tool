@@ -72,10 +72,22 @@
     }
 
     async function turtlePrint(t, device) {
+        // Turtle /api/print 不帶頁數時預設 begin_page=end_page=1（只印第 1 頁）；
+        // 0 代表不限頁數，整份 PDF 都印。其餘參數比照 SPX 原生呼叫明確帶上。
         const res = await fetch(`${TURTLE}/api/print`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file_path: t.url, device, width: t.width, height: t.height, repeat_times: 1 }),
+            body: JSON.stringify({
+                file_path: t.url,
+                device,
+                width: t.width,
+                height: t.height,
+                begin_page: 0,
+                end_page: 0,
+                scale: 100,
+                orientation: 1,
+                repeat_times: 1,
+            }),
         });
         const j = await res.json();
         if (j.retcode !== 0) throw new Error(j.message || `Turtle 錯誤 ${j.retcode}`);
