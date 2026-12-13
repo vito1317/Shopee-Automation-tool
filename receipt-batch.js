@@ -12,7 +12,9 @@
 
     const LIST_PATH = '/inbound-management/receive-task';
     const TURTLE = 'https://printproxy.wms.shopeemobile.com:21317';
-    const state = { masterEnabled: false, kioskModeEnabled: false, featureReceiptBatchEnabled: false };
+    // 彈出選單對「還沒存過」的開關一律顯示為開（popup.js：data[key] === undefined → true），
+    // 這裡也照同樣慣例預設開啟，否則選單顯示開、功能卻沒啟動。
+    const state = { masterEnabled: false, kioskModeEnabled: false, featureReceiptBatchEnabled: true };
     const selected = new Set(); // 跨頁保留勾選
     let printerMap = null;
     let busy = false;
@@ -87,24 +89,35 @@
     const taskIdOf = (tr) => (tr.children[1]?.textContent.match(/DRT[0-9A-Z]{6,24}/) || [])[0] || null;
     const isDone = (tr) => (tr.children[2]?.textContent || '').trim() === '完成';
 
+    // 所有表頭（含往下捲時出現的固定表頭複本）第 0 欄的空白格
+    function headerCells() {
+        return [...document.querySelectorAll('thead tr')]
+            .map((tr) => tr.children[0])
+            .filter((th) => th && th.tagName === 'TH' && th.textContent.trim() === '');
+    }
+
+    function doneIdsOnPage() {
+        return bodyRows().filter(isDone).map(taskIdOf).filter(Boolean);
+    }
+
+    function setPageSelected(on) {
+        for (const id of doneIdsOnPage()) on ? selected.add(id) : selected.delete(id);
+        inject();
+    }
+
     function inject() {
         if (!enabled() || !onListPage()) return cleanup();
 
-        const head = document.querySelector('.ssc-table-header-scroll-bar-wrapper thead th');
-        if (head && !head.querySelector('.rb-all')) {
+        for (const th of headerCells()) {
+            if (th.querySelector('.rb-all')) continue;
             const all = document.createElement('input');
             all.type = 'checkbox';
             all.className = 'rb-all';
             all.title = '全選本頁已完成的任務';
             all.style.cssText = 'width:16px;height:16px;cursor:pointer';
-            all.addEventListener('change', () => {
-                for (const tr of bodyRows()) {
-                    const id = taskIdOf(tr);
-                    if (id && isDone(tr)) all.checked ? selected.add(id) : selected.delete(id);
-                }
-                inject();
-            });
-            head.appendChild(all);
+            all.addEventListener('click', (e) => e.stopPropagation());
+            all.addEventListener('change', () => setPageSelected(all.checked));
+            th.appendChild(all);
         }
 
         let doneOnPage = 0;
@@ -135,8 +148,11 @@
             if (done) doneOnPage++;
             if (done && cb.checked) checkedOnPage++;
         }
-        const all = document.querySelector('.rb-all');
-        if (all) all.checked = doneOnPage > 0 && checkedOnPage === doneOnPage;
+        const pageAllChecked = doneOnPage > 0 && checkedOnPage === doneOnPage;
+        document.querySelectorAll('.rb-all').forEach((el) => {
+            el.checked = pageAllChecked;
+            el.disabled = busy || doneOnPage === 0;
+        });
         render();
     }
 
@@ -158,6 +174,8 @@
             document.body.appendChild(bar);
             checkTurtle();
         }
+        const pageIds = doneIdsOnPage();
+        const pageAll = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
         const turtle =
             turtleOnline === null ? '檢查中…' : turtleOnline ? '<span style="color:#15803d">✓ Turtle 在線</span>' : '<span style="color:#b45309">Turtle 未啟動（會改為開啟 PDF）</span>';
         const rows = log
@@ -169,14 +187,16 @@
                 <b style="font-size:14px">🖨️ 收據批次列印</b>
                 <span style="margin-left:auto;font-size:12px">${turtle}</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px">
-                <span>已選 <b>${selected.size}</b> 筆（可跨頁勾選）</span>
-                <button id="rb-clear" style="margin-left:auto;border:1px solid #ddd;border-radius:6px;padding:2px 8px;background:#fff;cursor:pointer" ${busy || !selected.size ? 'disabled' : ''}>清除</button>
+            <div style="display:flex;align-items:center;gap:6px">
+                <span>已選 <b>${selected.size}</b> 筆（可跨頁）</span>
+                <button id="rb-page" style="margin-left:auto;border:1px solid #ddd;border-radius:6px;padding:2px 8px;background:#fff;cursor:pointer" ${busy || !pageIds.length ? 'disabled' : ''}>${pageAll ? '取消本頁' : '全選本頁'}</button>
+                <button id="rb-clear" style="border:1px solid #ddd;border-radius:6px;padding:2px 8px;background:#fff;cursor:pointer" ${busy || !selected.size ? 'disabled' : ''}>清除</button>
             </div>
             <button id="rb-print" style="margin-top:8px;width:100%;border:0;border-radius:8px;padding:8px;font-weight:bold;color:#fff;cursor:pointer;background:${busy || !selected.size ? '#f3a68f' : '#ee4d2d'}" ${busy || !selected.size ? 'disabled' : ''}>
                 ${busy ? '列印中…' : `列印勾選的收據（${selected.size}）`}
             </button>
             ${rows ? `<div style="margin-top:8px;max-height:120px;overflow:auto;font-size:12px">${rows}</div>` : ''}`;
+        bar.querySelector('#rb-page').onclick = () => setPageSelected(!pageAll);
         bar.querySelector('#rb-clear').onclick = () => {
             selected.clear();
             inject();
