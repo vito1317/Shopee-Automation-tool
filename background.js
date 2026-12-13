@@ -211,11 +211,11 @@ async function getV3Config() {
     return { base, token: String(v3Token), origin: new URL(base).origin };
 }
 
-async function v3Fetch(cfg, path, body) {
+async function v3Fetch(cfg, path, body, timeoutMs) {
     const granted = await chrome.permissions.contains({ origins: [cfg.origin + '/*'] });
     if (!granted) return { ok: false, error: 'permission' };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), V3_FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs || V3_FETCH_TIMEOUT_MS);
     try {
         const res = await fetch(cfg.base + path, {
             method: body === undefined ? 'GET' : 'POST',
@@ -301,7 +301,10 @@ async function handleRelay(request) {
     if (!cfg) return { ok: false, error: 'not_configured' };
     if (request.type === 'relay:take') {
         const after = Math.max(0, Math.floor(Number(request.after) || 0));
-        const r = await v3Fetch(cfg, '/api/ext/relay?after=' + after);
+        // idle：不在取件頁，只回報在線。否則長輪詢：伺服器最多掛 12 秒，PDA 一送出就回來
+        const r = request.idle
+            ? await v3Fetch(cfg, '/api/ext/relay?idle=1')
+            : await v3Fetch(cfg, '/api/ext/relay?wait=12&after=' + after, undefined, 16000);
         if (!r.ok) return r;
         const items = (Array.isArray(r.data && r.data.items) ? r.data.items : [])
             .filter(i => i && Number.isInteger(i.id) && typeof i.code === 'string' && RELAY_CODE_RE.test(i.code))
@@ -320,7 +323,8 @@ async function handleRelay(request) {
         .map(p => ({
             tracking: String((p && p.tracking) || '').toUpperCase(),
             cabinet: String((p && p.cabinet) || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20),
-            scanned: !!(p && p.scanned)
+            scanned: !!(p && p.scanned),
+            photo: /^https:\/\/[^\s"'<>]{1,580}$/.test(String((p && p.photo) || '')) ? String(p.photo) : ''
         }))
         .filter(p => RELAY_CODE_RE.test(p.tracking));
     const active = !!request.active && parcels.length > 0;

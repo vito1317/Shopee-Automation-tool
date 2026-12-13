@@ -10,9 +10,13 @@
     'use strict';
 
     const CHECKOUT_URL = 'https://sp.spx.shopee.tw/outbound-management/self-collection-outbound/';
-    const POLL_MS = 1500;
-    const IDLE_POLL_MS = 30000; // 沒設定 v3 或連不上時放慢
-    const SESSION_EVERY_MS = 2000;
+    const POLL_MS = 100;          // 長輪詢：上一次回來就馬上再問（伺服器會掛著等）
+    const RETRY_MS = 2000;        // 連線出錯時稍等再試
+    const IDLE_POLL_MS = 30000;   // 沒設定 v3 時放慢
+    const INACTIVE_MS = 1000;     // 不在取件頁時每秒看一次
+    const HEARTBEAT_MS = 5000;    // 開著任何蝦皮頁面：每 5 秒告訴 PDA「電腦在線」
+    let lastHeartbeat = 0;
+    const SESSION_EVERY_MS = 700;
     const SESSION_HEARTBEAT_MS = 10000;
     const WAIT_INPUT_MS = 15000; // 等 PIN 驗證完、掃描欄可輸入的最長時間
 
@@ -45,7 +49,8 @@
     }
 
     const onCheckoutPage = () => location.href.startsWith(CHECKOUT_URL);
-    const active = () => enabled && master && onCheckoutPage() && !document.hidden;
+    // 取件頁在背景分頁也照收（店員可能正看著寄件序列頁）
+    const active = () => enabled && master && onCheckoutPage();
 
     // ---------------- 找掃描單號欄 ----------------
 
@@ -79,6 +84,23 @@
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+    // 畫面上的錯誤提示（訊息條／通知）文字
+    const ERROR_SELECTOR = '.s-message--error, .s-message.is-error, .el-message--error, .s-notification--error, .ant-message-error, [role="alert"]';
+    function messages() {
+        return [...document.querySelectorAll(ERROR_SELECTOR)]
+            .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+    }
+    async function waitError(before, ms) {
+        const until = Date.now() + ms;
+        while (Date.now() < until) {
+            await sleep(150);
+            const fresh = messages().find(t => !before.has(t));
+            if (fresh) return fresh.slice(0, 60);
+        }
+        return '';
+    }
+
     async function enter(code) {
         const until = Date.now() + WAIT_INPUT_MS;
         let input = scanInput();
@@ -91,9 +113,13 @@
         if (!input) return { ok: false, message: '電腦找不到掃描單號欄' };
         if (input.disabled) return { ok: false, message: '請先在電腦輸入驗證碼' };
         input.focus();
+        const before = new Set(messages());
         setValue(input, code);
         await sleep(30);
         pressEnter(input);
+        // 蝦皮刷錯會跳出錯誤訊息（例如不在這個出庫任務）：等一下看有沒有新的錯誤訊息
+        const error = await waitError(before, 1200);
+        if (error) return { ok: false, message: error };
         scanned.add(code);
         lastSession.at = 0; // 讓報到同步馬上更新打勾
         return { ok: true };
@@ -102,11 +128,23 @@
     // ---------------- PDA 刷取輪詢 ----------------
 
     async function pollOnce() {
-        if (!active() || busy) return POLL_MS;
+        if (busy) return INACTIVE_MS;
+        if (!active()) {
+            // 在寄件序列等其他蝦皮頁面：只回報在線（PDA 刷的條碼先留著，打開取件頁再刷入）
+            if (enabled && master && Date.now() - lastHeartbeat >= HEARTBEAT_MS) {
+                lastHeartbeat = Date.now();
+                const hb = await send({ type: 'relay:take', idle: true });
+                if (!hb.ok && hb.error === 'invalidated') return -1;
+            }
+            return INACTIVE_MS;
+        }
         busy = true;
         try {
             const res = await send({ type: 'relay:take', after: 0 });
-            if (!res.ok) return res.error === 'invalidated' ? -1 : IDLE_POLL_MS;
+            if (!res.ok) {
+                if (res.error === 'invalidated') return -1;
+                return res.error === 'not_configured' || res.error === 'permission' ? IDLE_POLL_MS : RETRY_MS;
+            }
             for (const item of res.items || []) {
                 const r = await enter(item.code);
                 await send({ type: 'relay:ack', id: item.id, status: r.ok ? 'done' : 'failed', message: r.message || '' });
@@ -151,7 +189,8 @@
         const payload = parcels.map(p => ({
             tracking: p.trackingNo,
             cabinet: p.cabinet || '',
-            scanned: scanned.has(String(p.trackingNo).toUpperCase())
+            scanned: scanned.has(String(p.trackingNo).toUpperCase()),
+            photo: p.photoUrl || ''
         }));
         const sig = key + ':' + payload.filter(p => p.scanned).length;
         if (sig === lastSession.sig && now - lastSession.at < SESSION_HEARTBEAT_MS) return;
