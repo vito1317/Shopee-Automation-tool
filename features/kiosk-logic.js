@@ -1,0 +1,332 @@
+/*
+ * features/kiosk-logic.js — 報到機群組的純邏輯（不碰 DOM、不碰 chrome.*，node 可直接 require）
+ *
+ * ── 公開 API（globalThis.SatKioskLogic）──────────────────────────
+ * codeToAction(code) → {type:'digit', digit} | {type:'delete'} | {type:'enter'} | null
+ *     只看 KeyboardEvent.code（注音輸入法 keyCode 229／key 'Process'、NumLock 關閉時 key 變 'End' 都不影響）
+ * new ShadowBuffer({dedupeMs=400}) — 09 影子緩衝（K8）
+ *     .record({type:'mouseup'|'touchend', target, t, action:'digit'|'delete', digit}) → boolean（這次有沒有算進去）
+ *         去重規則：只有「同一個元素、touchend 之後 dedupeMs 內的 mouseup」才去重；兩個 mouseup 或兩個 touchend 一律不去重。
+ *     .sync(filled) → 依 DOM 的已填格數校正（0 → 清空；比緩衝少 → 截短；比緩衝多 → 未知數字補 '?'）
+ *     .digits → string[]（複本）   .length   .clear()   .startsWith09() → boolean
+ * needsIdConfirm({rows, checked, verified, cardCount}) → boolean   （K2）
+ *     rows：觀察橋接的 check_phone rows[]（只含 payment_flag 等），checked：被勾選卡片的索引陣列，
+ *     cardCount：畫面上的卡片數（跟 rows 長度不同時視為判斷不出來）。
+ *     「被勾選的卡片裡有 payment_flag===1（Non COD）而且沒有驗證過」才回 true；判斷不出來一律 false。
+ * keyRoute(state) → {route, swallow, replay}   （K11 的順序）
+ *     state = {repeat, modifier, ownInput, action, timeoutVisible, modalOpen, modalVisible, locked, composing}
+ *     route：'pass'（不處理，交給頁面）| 'ignore'（吞掉）| 'timeout'（先按逾時框 Proceed Input）| 'modal'（交給我們的模態框）
+ *            | 'ime-hint'（輸入法組字中而且對應不到）| 'keyboard'（對應到螢幕鍵盤）
+ *     replay：route 'timeout' 時，按掉逾時框之後要不要把這顆鍵照常處理（只有數字／刪除，而且我們的模態框沒開）
+ * enterGuard(pageShownAt, keyAt, now, {minMs=1500}) → boolean   （K3）
+ *     包裹頁出現後 minMs 內不理 Enter，而且 keydown 必須發生在包裹頁出現之後。
+ * parseAmount(text) → number|null   去掉非數字（保留小數點）後轉數字；轉不出來回 null
+ * planQuestions({amount, needId, fromEnter}) → ('cash'|'id'|'plain')[]
+ *     金額 > 0 → 'cash'；需要證件 → 'id'；兩者都沒有：fromEnter（實體 Enter）→ ['plain']（K3：一定先確認），否則 []（不攔）
+ * successSentence({cash, id}) → string   取號成功句
+ * autoDismissDecision({enabled, lastKeyAt, now, graceSec, count, max=2}) → boolean
+ * closingDecision({state, now, overrideUntil, onHome, onKioskRoute, lastActivityAt, closedAt, idleMs=60000, deferMaxMs=120000})
+ *     → 'hide' | 'show' | 'defer'
+ * closingSpeech({state, done:Set|string[], dateKey}) → [{event, key, text}]   這次要播的打烊語音（已播過的不再播）
+ * countdownText(ms) → "MM:SS"
+ * dateKey(Date|ms) → "YYYY-MM-DD"（本機時區）
+ * iconKeyFromHref(href) → 'collection'|'buyerReverse'|'dropoff'|'selfDropoff'|null
+ * normalizeHomeTexts(obj) → {title, notice, collection:{name,describe}, buyerReverse:{…}, dropoff:{…}, selfDropoff:{…}}
+ *     每欄 trim、最多 60 字；空字串代表保留 SPX 原文。
+ * clampText(s, max) → string
+ * TEXT：所有播報句與模態框文字
+ */
+(function (root, factory) {
+  const api = factory();
+  root.SatKioskLogic = api;
+  if (typeof module === 'object' && module && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  // ---------- 按鍵對應 ----------
+  function codeToAction(code) {
+    const c = String(code || '');
+    let m = /^Digit(\d)$/.exec(c) || /^Numpad(\d)$/.exec(c);
+    if (m) return { type: 'digit', digit: m[1] };
+    if (c === 'Backspace' || c === 'Delete' || c === 'NumpadSubtract') return { type: 'delete' };
+    if (c === 'Enter' || c === 'NumpadEnter') return { type: 'enter' };
+    return null;
+  }
+
+  // ---------- 09 影子緩衝 ----------
+  class ShadowBuffer {
+    constructor(opts) {
+      this.dedupeMs = (opts && opts.dedupeMs) || 400;
+      this._d = [];
+      this._lastTouch = null; // {target, t}
+    }
+    get digits() {
+      return this._d.slice();
+    }
+    get length() {
+      return this._d.length;
+    }
+    clear() {
+      this._d = [];
+      this._lastTouch = null;
+    }
+    record(ev) {
+      if (!ev) return false;
+      const t = typeof ev.t === 'number' ? ev.t : Date.now();
+      if (ev.type === 'mouseup' && this._lastTouch && this._lastTouch.target === ev.target && t - this._lastTouch.t >= 0 && t - this._lastTouch.t <= this.dedupeMs) {
+        // 同一次觸控補發的 mouseup：只算一次，並消耗掉這筆 touchend
+        this._lastTouch = null;
+        return false;
+      }
+      if (ev.type === 'touchend') this._lastTouch = { target: ev.target, t };
+      else this._lastTouch = null;
+      if (ev.action === 'delete') {
+        this._d.pop();
+        return true;
+      }
+      if (ev.action === 'digit' && /^\d$/.test(String(ev.digit))) {
+        this._d.push(String(ev.digit));
+        return true;
+      }
+      return false;
+    }
+    sync(filled) {
+      const n = Math.max(0, Math.floor(Number(filled) || 0));
+      if (n === 0) this._d = [];
+      else if (this._d.length > n) this._d = this._d.slice(0, n);
+      else while (this._d.length < n) this._d.unshift('?');
+      return this._d.length;
+    }
+    startsWith09() {
+      return this._d[0] === '0' && this._d[1] === '9';
+    }
+  }
+
+  // ---------- 證件判斷（K2） ----------
+  function needsIdConfirm(o) {
+    const opt = o || {};
+    if (opt.verified) return false;
+    const rows = opt.rows;
+    if (!Array.isArray(rows) || !rows.length) return false;
+    if (typeof opt.cardCount === 'number' && opt.cardCount !== rows.length) return false;
+    const checked = Array.isArray(opt.checked) ? opt.checked : [];
+    if (!checked.length) return false;
+    return checked.some((i) => Number.isInteger(i) && i >= 0 && i < rows.length && rows[i] && rows[i].payment_flag === 1);
+  }
+
+  // ---------- 按鍵路由（K11） ----------
+  function keyRoute(s) {
+    const st = s || {};
+    if (st.modifier) return { route: 'pass', swallow: false, replay: false };
+    if (st.ownInput) return { route: 'pass', swallow: false, replay: false };
+    // 1. 逾時框可見：先按 Proceed Input
+    if (st.timeoutVisible) {
+      if (!st.action) return { route: 'pass', swallow: false, replay: false };
+      if (st.repeat) return { route: 'ignore', swallow: true, replay: false };
+      const replay = !st.modalOpen && (st.action.type === 'digit' || st.action.type === 'delete');
+      return { route: 'timeout', swallow: true, replay };
+    }
+    // 2. 我們的模態框開著而且可見：交給模態框
+    if (st.modalOpen && st.modalVisible) return { route: 'modal', swallow: false, replay: false };
+    if (!st.action) {
+      if (st.composing) return { route: 'ime-hint', swallow: false, replay: false };
+      return { route: 'pass', swallow: false, replay: false };
+    }
+    if (st.repeat) return { route: 'ignore', swallow: true, replay: false };
+    // 3. 剛按過確認、還在等步驟切換（K1）：丟掉 Enter 和數字
+    if (st.locked && (st.action.type === 'enter' || st.action.type === 'digit')) return { route: 'ignore', swallow: true, replay: false };
+    // 4. 對應到螢幕鍵盤
+    return { route: 'keyboard', swallow: true, replay: false };
+  }
+
+  // ---------- Enter 防誤觸（K3） ----------
+  function enterGuard(pageShownAt, keyAt, now, opts) {
+    const minMs = (opts && opts.minMs) || 1500;
+    if (typeof pageShownAt !== 'number' || !isFinite(pageShownAt) || pageShownAt <= 0) return false;
+    if (typeof keyAt !== 'number' || keyAt < pageShownAt) return false;
+    const n = typeof now === 'number' ? now : keyAt;
+    return keyAt - pageShownAt >= minMs && n - pageShownAt >= minMs;
+  }
+
+  // ---------- 金額與確認流程 ----------
+  function parseAmount(text) {
+    if (text == null) return null;
+    const s = String(text).replace(/[^\d.]/g, '');
+    if (!s || !/\d/.test(s)) return null;
+    const v = parseFloat(s);
+    return isFinite(v) ? v : null;
+  }
+  function planQuestions(o) {
+    const opt = o || {};
+    const out = [];
+    if (typeof opt.amount === 'number' && opt.amount > 0) out.push('cash');
+    if (opt.needId) out.push('id');
+    if (!out.length && opt.fromEnter) out.push('plain');
+    return out;
+  }
+
+  const TEXT = Object.freeze({
+    imeHint: '請切換為英文輸入法',
+    g09Title: '09 已經幫您輸入了',
+    g09Body: '畫面上 09 已預先填好。請只輸入 09 後面的 8 位數字。您剛剛是不是多打了 09？',
+    g09Clear: '清除重打',
+    g09Keep: '我的號碼就是 09 09 開頭',
+    g09Cleared: '請輸入 09 後面的 8 位數字',
+    g09NotFound: '查不到包裹。提醒您，09 已預先輸入，請只輸入後面 8 碼',
+    verifyTitle: '請選擇驗證方式',
+    verifyPin: '驗證碼',
+    verifyPinDesc: '輸入蝦皮 App、LINE 或簡訊收到的 6 位數驗證碼',
+    verifyId: '實體證件',
+    verifyIdDesc: '到櫃台出示收件人的身分證件',
+    verifyIdOff: '本店未開放',
+    verifyCancel: '取消',
+    verifyCancelDesc: '回到上一步',
+    verifySayWithId: '這筆包裹需要驗證身分。按 1 輸入驗證碼，按 2 使用實體證件，按 3 取消。',
+    verifySayNoId: '這筆包裹需要驗證碼。按 1 輸入驗證碼，按 3 取消。沒有驗證碼請洽櫃台人員。',
+    verifyIdChosen: '請到櫃台出示收件人的身分證件',
+    pinWrong: '驗證碼錯誤，請再輸入一次',
+    pinFailed: '驗證失敗，請再試一次或洽櫃台',
+    reopen: '改用其他方式',
+    cashTitle: '請確認身上現金是否足夠？',
+    cashBody: (amt) => '應付金額 $' + amt + '（實際金額以櫃台結帳為準）',
+    cashSay: (amt) => '應付金額 ' + amt + ' 元。請確認身上現金是否足夠。按 1 足夠，按 2 不足，按 3 只領部分。',
+    cashOk: '足夠',
+    cashNo: '不足',
+    cashPartial: '只領部分',
+    cashNoSay: '請備妥現金後再來取號，謝謝',
+    cashPartialSay: '請到櫃台告訴店員要領哪幾件',
+    idTitle: '請確認您有帶收件人的身分證件',
+    idSay: '請確認您有帶收件人的身分證件。按 1 有帶，按 2 沒帶。',
+    idOk: '有帶',
+    idNo: '沒帶',
+    idNoSay: '請攜帶證件後再來，謝謝',
+    plainTitle: '要取號嗎？',
+    plainBody: '按 1 取號，按 2 取消',
+    plainSay: '按 1 取號，按 2 取消。',
+    plainOk: '取號',
+    plainNo: '取消',
+    successCash: '請拿取號碼單，並備妥現金等候叫號',
+    successId: '請拿取號碼單，並備妥證件等候叫號',
+    successPlain: '請拿取號碼單等候叫號',
+    hours: (range) => '營業時間 ' + range,
+    countdown: (mmss) => '距離打烊還有 ' + mmss + '，請盡快完成報到',
+    paused: '（店員暫停打烊畫面中）',
+    reopenAt: (hhmm) => '將於 ' + hhmm + ' 開始營業',
+    sayWarn: (n) => '本店將於 ' + n + ' 分鐘後打烊，請盡快完成報到',
+    sayFive: '本店將於 5 分鐘後打烊',
+    sayClosed: '本店已打烊，謝謝光臨',
+  });
+
+  function successSentence(o) {
+    const opt = o || {};
+    if (opt.cash) return TEXT.successCash;
+    if (opt.id) return TEXT.successId;
+    return TEXT.successPlain;
+  }
+
+  // ---------- 逾時框自動繼續 ----------
+  function autoDismissDecision(o) {
+    const opt = o || {};
+    if (!opt.enabled) return false;
+    const max = typeof opt.max === 'number' ? opt.max : 2;
+    if ((opt.count || 0) >= max) return false;
+    if (typeof opt.lastKeyAt !== 'number' || opt.lastKeyAt <= 0) return false; // 完全閒置時絕對不自動按掉
+    const grace = Math.max(0, Number(opt.graceSec) || 0) * 1000;
+    return opt.now - opt.lastKeyAt < grace;
+  }
+
+  // ---------- 打烊遮罩 ----------
+  function closingDecision(o) {
+    const opt = o || {};
+    const st = opt.state;
+    if (!st || st.open) return 'hide';
+    if (typeof opt.overrideUntil === 'number' && opt.overrideUntil > opt.now) return 'hide';
+    if (opt.onHome || !opt.onKioskRoute) return 'show';
+    const idleMs = typeof opt.idleMs === 'number' ? opt.idleMs : 60000;
+    if (!opt.lastActivityAt || opt.now - opt.lastActivityAt >= idleMs) return 'show';
+    const deferMaxMs = typeof opt.deferMaxMs === 'number' ? opt.deferMaxMs : 120000;
+    if (typeof opt.closedAt === 'number' && opt.now - opt.closedAt >= deferMaxMs) return 'show';
+    return 'defer';
+  }
+
+  function pad2(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+  function countdownText(ms) {
+    const s = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60);
+  }
+  function dateKey(d) {
+    const x = d instanceof Date ? d : new Date(typeof d === 'number' ? d : Date.now());
+    return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate());
+  }
+
+  function closingSpeech(o) {
+    const opt = o || {};
+    const st = opt.state;
+    const done = opt.done instanceof Set ? opt.done : new Set(opt.done || []);
+    const dk = opt.dateKey || dateKey(Date.now());
+    const out = [];
+    if (!st || st.allDay) return out;
+    const add = (event, text) => {
+      const key = dk + '|' + event;
+      if (!done.has(key)) out.push({ event, key, text });
+    };
+    if (st.open && st.warn) {
+      const n = Math.max(1, Math.ceil(st.msToClose / 60000));
+      if (n <= 5) add('five', TEXT.sayFive);
+      else add('warn', TEXT.sayWarn(n));
+    } else if (!st.open) {
+      add('closed', TEXT.sayClosed);
+    }
+    return out;
+  }
+
+  // ---------- 首頁文案 ----------
+  const ICON_KEYS = {
+    'collection-check-in': 'collection',
+    'buyer-reverse-drop-off': 'buyerReverse',
+    'drop-off-check-in': 'dropoff',
+    'self-drop-off-guide-line': 'selfDropoff',
+  };
+  function iconKeyFromHref(href) {
+    const m = /#icon-([a-z0-9-]+)\s*$/i.exec(String(href || ''));
+    return m && ICON_KEYS[m[1]] ? ICON_KEYS[m[1]] : null;
+  }
+  function clampText(s, max) {
+    const str = typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
+    return Array.from(str).slice(0, max || 60).join('');
+  }
+  function normalizeHomeTexts(obj) {
+    const o = obj && typeof obj === 'object' ? obj : {};
+    const card = (c) => ({ name: clampText(c && c.name, 60), describe: clampText(c && c.describe, 60) });
+    return {
+      title: clampText(o.title, 60),
+      notice: clampText(o.notice, 60),
+      collection: card(o.collection),
+      buyerReverse: card(o.buyerReverse),
+      dropoff: card(o.dropoff),
+      selfDropoff: card(o.selfDropoff),
+    };
+  }
+
+  return Object.freeze({
+    codeToAction,
+    ShadowBuffer,
+    needsIdConfirm,
+    keyRoute,
+    enterGuard,
+    parseAmount,
+    planQuestions,
+    successSentence,
+    autoDismissDecision,
+    closingDecision,
+    closingSpeech,
+    countdownText,
+    dateKey,
+    iconKeyFromHref,
+    normalizeHomeTexts,
+    clampText,
+    TEXT,
+  });
+});

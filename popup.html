@@ -8,7 +8,7 @@
 <body>
 
     <div class="header">
-        <h3>蝦皮自動化工具 <span id="extVersion">v6.42.1</span></h3>
+        <h3>蝦皮自動化工具 <span id="satVersion">v6.43.0</span></h3>
         <div class="master-control">
             <label class="switch">
                 <input type="checkbox" id="masterSwitch">
@@ -19,18 +19,23 @@
     </div>
 
     <hr>
-    
-    <div class="feature-card">
+
+    <div class="feature-card" id="kioskCard">
         <div class="feature-card__header">
             <span class="feature-card__icon">ℹ️</span>
             <span class="feature-card__title">報到機/寄件機模式</span>
         </div>
         <div class="feature-card__body">
-             <div class="setting">
+            <div class="setting">
                 <span class="setting-label">啟用報到機/寄件機模式</span>
                 <label class="switch"><input type="checkbox" id="kioskModeSwitch"><span class="slider round"></span></label>
             </div>
-            <button id="testKioskButton">測試打烊畫面</button>
+            <div class="sat-render" data-sat-render="kiosk"></div>
+            <button type="button" id="testKioskButton">測試打烊畫面</button>
+            <button type="button" id="kioskPauseButton" class="sat-secondary">暫停打烊畫面 30 分鐘</button>
+            <button type="button" id="kioskHomeEditButton" class="sat-link">編輯首頁文案…</button>
+            <button type="button" id="previewCheckinSelectBtn" class="sat-link">預覽客人勾選包裹畫面（假資料）</button>
+            <div id="kioskStatus" class="sat-status"></div>
         </div>
     </div>
 
@@ -49,23 +54,7 @@
                     </div>
                 </div>
                 <div class="feature-card__body collapsed">
-                    <div class="setting" data-parent-group="automation">
-                        <span class="setting-label">自動叫號</span>
-                        <label class="switch"><input type="checkbox" id="featureQueueingSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureQueueingSwitch">
-                        <span class="setting-label">動作: 點擊 / 聚焦</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureQueueingActionSwitch"><span class="slider round"></span></label>
-                    </div>
-
-                    <div class="setting" data-parent-group="automation">
-                        <span class="setting-label">自動結帳</span>
-                        <label class="switch"><input type="checkbox" id="featureCheckoutSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureCheckoutSwitch">
-                        <span class="setting-label">動作: 點擊 / 聚焦</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureCheckoutActionSwitch"><span class="slider round"></span></label>
-                    </div>
+                    <div class="sat-render" data-sat-render="automation"></div>
                 </div>
             </div>
 
@@ -81,33 +70,10 @@
                     </div>
                 </div>
                 <div class="feature-card__body collapsed">
-                    <div class="setting" data-parent-group="packing">
-                        <span class="setting-label">自動完成隔日</span>
-                        <label class="switch"><input type="checkbox" id="featureNextDaySwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureNextDaySwitch">
-                        <span class="setting-label">自動開始下一筆</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureNextDayAutoStartSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureNextDaySwitch">
-                        <span class="setting-label">一件一箱自動裝箱</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureOneItemPerBoxSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting" data-parent-group="packing">
-                        <span class="setting-label">隔日自動刷件</span>
-                        <label class="switch"><input type="checkbox" id="featureNextDayAutoScanSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureNextDayAutoScanSwitch">
-                        <span class="setting-label">使用NDD模式</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureNextDayNDDModeSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting" data-parent-group="packing">
-                        <span class="setting-label">TO單自動刷取</span>
-                        <label class="switch"><input type="checkbox" id="featureToAutoScanSwitch"><span class="slider round"></span></label>
-                    </div>
+                    <div class="sat-render" data-sat-render="packing"></div>
                 </div>
             </div>
-            
+
             <div class="feature-card">
                 <div class="feature-card__header">
                     <span class="feature-card__icon">🛠️</span>
@@ -120,69 +86,53 @@
                     </div>
                 </div>
                 <div class="feature-card__body collapsed">
-                    <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">TTS 語音播報</span>
-                        <label class="switch"><input type="checkbox" id="featureTTSSwitch"><span class="slider round"></span></label>
+                    <div class="sat-render" data-sat-render="assistance"></div>
+                </div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-card__header">
+                    <span class="feature-card__icon">🖨️</span>
+                    <span class="feature-card__title">列印</span>
+                    <div class="feature-card__toggle-container">
+                        <label class="switch small-switch">
+                            <input type="checkbox" class="feature-group-toggle" data-group="printing">
+                            <span class="slider round"></span>
+                        </label>
                     </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">播報櫃位/末三碼</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSLocationSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">櫃位件數（例：櫃位 B3 兩件）</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSCabinetCountSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">要看證件時提醒「請出示證件並簽名」</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSIdSignSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">提醒「號碼單請放入回收籃」</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSRecycleSlipSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">播報金額</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSAmountSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureTTSSwitch">
-                        <span class="setting-label">包裹外觀（AI 影像，本機分析）</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featureTTSAppearanceSwitch"><span class="slider round"></span></label>
-                    </div>
-                     <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">自動刷取電子檔</span>
-                        <label class="switch"><input type="checkbox" id="featureFileScanSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">PDA 刷取／報到同步（需 v3 連線）</span>
-                        <label class="switch"><input type="checkbox" id="featurePdaRelaySwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featurePdaRelaySwitch">
-                        <span class="setting-label">蝦皮特選：把畫面上的商品名稱顯示在 PDA</span>
-                        <label class="switch small-switch"><input type="checkbox" id="featurePdaRelayItemsSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">報到機：讓客人勾選這次要拿哪幾件（只開在報到機）</span>
-                        <label class="switch"><input type="checkbox" id="featureCheckinSelectSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting sub-setting" data-parent-switch="#featureCheckinSelectSwitch">
-                        <span class="setting-label">在目前的蝦皮分頁預覽勾選畫面（假資料）</span>
-                        <button type="button" id="previewCheckinSelectBtn">預覽</button>
-                    </div>
-                    <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">背景列印站（不用開列印站網頁，需 v3 連線＋Turtle；印表機在 v3「列印站」頁面設定）</span>
-                        <label class="switch"><input type="checkbox" id="featureBgPrintSwitch"><span class="slider round"></span></label>
-                    </div>
-                    <div class="setting" data-parent-group="assistance">
-                        <span class="setting-label">賣家寄件收據批次列印</span>
-                        <label class="switch"><input type="checkbox" id="featureReceiptBatchSwitch"><span class="slider round"></span></label>
+                </div>
+                <div class="feature-card__body collapsed">
+                    <div class="sat-render" data-sat-render="printing"></div>
+                    <div class="sat-actions">
+                        <button type="button" id="depositTemplateButton" class="sat-link">編輯投庫單版型…</button>
+                        <button type="button" id="printerWizardButton" class="sat-link">開啟印表機對應精靈…</button>
                     </div>
                 </div>
             </div>
 
-            <button type="button" id="openOptionsBtn" class="options-button">⚙️ 設定（v3 連線）</button>
+            <div class="feature-card">
+                <div class="feature-card__header">
+                    <span class="feature-card__icon">📊</span>
+                    <span class="feature-card__title">資訊</span>
+                    <div class="feature-card__toggle-container">
+                        <label class="switch small-switch">
+                            <input type="checkbox" class="feature-group-toggle" data-group="insight">
+                            <span class="slider round"></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="feature-card__body collapsed">
+                    <div class="sat-render" data-sat-render="insight"></div>
+                </div>
+            </div>
         </div>
     </div>
 
+    <div class="sat-footer">
+        <button type="button" id="openOptionsButton" class="options-button">⚙️ 設定（v3 連線、進階設定）</button>
+    </div>
+
+    <script src="core/settings.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>

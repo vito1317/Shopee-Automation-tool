@@ -1,124 +1,250 @@
-// 插件設定頁：v3 連線（網址與金鑰只存 chrome.storage.local）
-document.addEventListener('DOMContentLoaded', () => {
-    // ---- v3 連線（網址與金鑰只存 chrome.storage.local，不同步、不寫 log）----
-    const v3BaseUrlInput = document.getElementById('v3BaseUrlInput');
-    const v3TokenInput = document.getElementById('v3TokenInput');
-    const v3TestButton = document.getElementById('v3TestButton');
-    const v3ClearButton = document.getElementById('v3ClearButton');
-    const v3Status = document.getElementById('v3Status');
-    const V3_TOKEN_SAVED_PLACEHOLDER = '已儲存（留空不變更）';
-    const V3_ERRORS = {
-        not_configured: '請先填入 v3 網址與連線金鑰',
-        permission: '尚未允許連線到這個網址',
-        unauthorized: '連線金鑰無效或已被刪除',
-        rate_limited: '查詢太頻繁，請稍後再試',
-        network: '連不到 v3，請確認網址',
-        timeout: '連線逾時',
-        bad_response: 'v3 回應格式不正確'
+// options.js — 進階設定頁：報到機首頁文案、投庫單版型（JSON＋即時預覽）、多店面板指標、未打包提醒排除清單、裝箱條碼樣式。
+// 讀寫一律透過 core/settings.js（SatSettings）；畫面文字一律用 textContent。
+(function () {
+    'use strict';
+    const S = window.SatSettings;
+    const KL = window.SatKioskLogic;
+    const OL = window.SatOptionalLogic;
+    if (!S) return;
+
+    const $ = (id) => document.getElementById(id);
+    function msg(id, text, kind) {
+        const el = $(id);
+        if (!el) return;
+        el.textContent = text || '';
+        el.className = 'msg' + (kind ? ' ' + kind : '');
+    }
+    function mk(tag, attrs, text) {
+        const node = document.createElement(tag);
+        Object.keys(attrs || {}).forEach((k) => node.setAttribute(k, attrs[k]));
+        if (text != null) node.textContent = text;
+        return node;
+    }
+
+    let current = S.defaults();
+
+    // ---------- 報到機首頁文案 ----------
+    const HOME_FIELDS = [
+        ['title', '頁面標題'],
+        ['notice', '公告'],
+        ['collection.name', '取件：名稱'],
+        ['collection.describe', '取件：說明'],
+        ['buyerReverse.name', '買家退貨：名稱'],
+        ['buyerReverse.describe', '買家退貨：說明'],
+        ['dropoff.name', '寄件：名稱'],
+        ['dropoff.describe', '寄件：說明'],
+        ['selfDropoff.name', '自助寄件：名稱'],
+        ['selfDropoff.describe', '自助寄件：說明'],
+    ];
+    function getPath(obj, path) {
+        return path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+    }
+    function setPath(obj, path, value) {
+        const parts = path.split('.');
+        let o = obj;
+        parts.slice(0, -1).forEach((k) => {
+            if (!o[k] || typeof o[k] !== 'object') o[k] = {};
+            o = o[k];
+        });
+        o[parts[parts.length - 1]] = value;
+    }
+    function normalizeHome(obj) {
+        return KL && KL.normalizeHomeTexts ? KL.normalizeHomeTexts(obj) : (obj || {});
+    }
+    function renderHomeForm() {
+        const form = $('kioskHomeForm');
+        form.replaceChildren();
+        const texts = normalizeHome(current.kioskHomeTexts);
+        HOME_FIELDS.forEach(([path, label]) => {
+            const id = 'home-' + path.replace('.', '-');
+            form.appendChild(mk('label', { for: id }, label));
+            const input = mk('input', { type: 'text', id, maxlength: '60', 'data-path': path, placeholder: '（保留 SPX 原文）' });
+            input.value = getPath(texts, path) || '';
+            form.appendChild(input);
+        });
+    }
+    function collectHome() {
+        const out = {};
+        document.querySelectorAll('#kioskHomeForm input[data-path]').forEach((input) => setPath(out, input.getAttribute('data-path'), input.value));
+        return normalizeHome(out);
+    }
+    $('kioskHomeSave').addEventListener('click', async () => {
+        const r = await S.set('kioskHomeTexts', collectHome());
+        msg('kioskHomeMsg', r.ok ? '已儲存首頁文案' : '儲存失敗', r.ok ? 'ok' : 'error');
+    });
+    $('kioskHomeReset').addEventListener('click', async () => {
+        const r = await S.set('kioskHomeTexts', {});
+        current.kioskHomeTexts = {};
+        renderHomeForm();
+        msg('kioskHomeMsg', r.ok ? '已清空，報到機首頁改回 SPX 原文' : '儲存失敗', r.ok ? 'ok' : 'error');
+    });
+
+    // ---------- 投庫單版型 ----------
+    const SAMPLE = {
+        now: new Date(2026, 0, 1, 21, 30),
+        currentUser: { point_name: '測試門市A', point_id: 'TEST-POINT' },
+        shift: '晚班',
+        cashList: [],
+        settings: {},
     };
-
-    function showV3Status(message, kind) {
-        v3Status.textContent = message;
-        v3Status.className = 'v3-status' + (kind ? ' ' + kind : '');
-    }
-
-    function v3ErrorText(code) {
-        if (V3_ERRORS[code]) return V3_ERRORS[code];
-        if (/^http_\d+$/.test(code || '')) return 'v3 回應錯誤（HTTP ' + code.slice(5) + '）';
-        return '連線失敗';
-    }
-
-    function normalizeV3Base(raw) {
+    function parseTemplateText() {
+        const raw = $('slipTemplate').value.trim();
+        if (!raw) return { ok: true, value: null };
         try {
-            const u = new URL(String(raw || '').trim());
-            if (u.protocol !== 'https:') return '';
-            return (u.origin + u.pathname).replace(/\/+$/, '');
+            return { ok: true, value: JSON.parse(raw) };
         } catch (e) {
-            return '';
+            return { ok: false, error: 'JSON 格式錯誤：' + e.message };
         }
     }
-
-    function originOf(base) {
-        try { return base ? new URL(base).origin : ''; } catch (e) { return ''; }
-    }
-
-    // 已存的網址（含金鑰時）；換到別的網域就不能沿用舊金鑰
-    let savedV3 = { base: '', hasToken: false };
-
-    function loadV3Settings() {
-        chrome.storage.local.get(['v3BaseUrl', 'v3Token'], ({ v3BaseUrl, v3Token }) => {
-            savedV3 = { base: v3BaseUrl || '', hasToken: !!v3Token };
-            v3BaseUrlInput.value = v3BaseUrl || '';
-            v3TokenInput.value = '';
-            v3TokenInput.placeholder = v3Token ? V3_TOKEN_SAVED_PLACEHOLDER : 'spx_…';
-        });
-    }
-
-    v3TestButton.addEventListener('click', () => {
-        const base = normalizeV3Base(v3BaseUrlInput.value);
-        if (!base) {
-            showV3Status('請輸入 https:// 開頭的 v3 網址', 'error');
+    function renderPreview() {
+        const frame = $('slipPreview');
+        if (!OL) return;
+        const p = parseTemplateText();
+        if (!p.ok) {
+            msg('slipMsg', p.error, 'error');
             return;
         }
-        const values = { v3BaseUrl: base };
-        const token = v3TokenInput.value.trim();
-        if (token) values.v3Token = token;
-        if (!token && savedV3.hasToken && originOf(savedV3.base) !== originOf(base)) {
-            showV3Status('網址的網域已變更，請重新輸入連線金鑰', 'error');
+        let html = '';
+        try {
+            const tpl = p.value == null ? OL.BUILTIN_TEMPLATE : p.value;
+            const norm = OL.normalizeTemplate(tpl);
+            const values = OL.defaultValues(norm, SAMPLE);
+            const doc = OL.slipDocument(norm, values, { printedAt: SAMPLE.now });
+            html = doc.html;
+            msg('slipMsg', norm._fallback ? '版型不合法，預覽與列印都會改用內建版型' : (p.value == null ? '目前使用內建版型' : '版型可用'), norm._fallback ? 'error' : 'ok');
+        } catch (e) {
+            msg('slipMsg', '預覽失敗：' + e.message, 'error');
+        }
+        // 預覽在沒有腳本權限的 sandbox iframe 裡；renderSlip 已跳脫所有文字
+        frame.srcdoc = html;
+    }
+    let previewTimer = null;
+    $('slipTemplate').addEventListener('input', () => {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(renderPreview, 300);
+    });
+    $('slipSave').addEventListener('click', async () => {
+        const p = parseTemplateText();
+        if (!p.ok) return msg('slipMsg', p.error, 'error');
+        if (p.value != null && OL && OL.normalizeTemplate(p.value)._fallback) {
+            return msg('slipMsg', '版型不合法，沒有儲存（請對照內建版型的欄位）', 'error');
+        }
+        const r = await S.set('depositSlipTemplate', p.value);
+        msg('slipMsg', r.ok ? (p.value == null ? '已改用內建版型' : '已儲存版型') : '儲存失敗', r.ok ? 'ok' : 'error');
+    });
+    $('slipBuiltin').addEventListener('click', () => {
+        if (!OL) return;
+        $('slipTemplate').value = JSON.stringify(OL.BUILTIN_TEMPLATE, null, 2);
+        renderPreview();
+    });
+    $('slipClear').addEventListener('click', async () => {
+        $('slipTemplate').value = '';
+        const r = await S.set('depositSlipTemplate', null);
+        renderPreview();
+        msg('slipMsg', r.ok ? '已清除，改用內建版型' : '儲存失敗', r.ok ? 'ok' : 'error');
+    });
+
+    // ---------- 多店面板指標 ----------
+    function renderMetrics() {
+        const host = $('metricList');
+        host.replaceChildren();
+        if (!OL || !OL.METRICS) return;
+        const picked = new Set(Array.isArray(current.multiStoreMetrics) ? current.multiStoreMetrics : []);
+        Object.keys(OL.METRICS).forEach((id) => {
+            const def = OL.METRICS[id];
+            const row = mk('label', { class: 'metric' });
+            const cb = mk('input', { type: 'checkbox', value: id });
+            cb.checked = picked.has(id);
+            cb.addEventListener('change', async () => {
+                const list = Array.from(host.querySelectorAll('input[type=checkbox]:checked')).map((x) => x.value);
+                const r = await S.set('multiStoreMetrics', list);
+                msg('metricMsg', r.ok ? '已儲存（' + list.length + ' 項）' : '儲存失敗', r.ok ? 'ok' : 'error');
+            });
+            row.appendChild(cb);
+            row.appendChild(mk('span', {}, def.label + (def.unverified ? '（未經現場驗證）' : '')));
+            host.appendChild(row);
+        });
+    }
+
+    // ---------- 未打包提醒排除清單 ----------
+    function todayKey() {
+        const d = new Date();
+        const p = (n) => (n < 10 ? '0' : '') + n;
+        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    }
+    function renderExclude() {
+        const ul = $('excludeList');
+        ul.replaceChildren();
+        const list = (Array.isArray(current.nddExcludeList) ? current.nddExcludeList : []).filter((e) => e && e.shipment_id && e.addedDate === todayKey());
+        if (!list.length) {
+            ul.appendChild(mk('li', {}, '（目前沒有排除的件）'));
             return;
         }
-        // 以 storage 為準再檢查一次：網域不同又沒填新金鑰時刪掉舊金鑰，不把它送到新網址
-        const saved = new Promise(resolve => chrome.storage.local.get(['v3BaseUrl'], ({ v3BaseUrl }) => {
-            const dropOldToken = !token && originOf(v3BaseUrl) !== originOf(base);
-            const write = () => chrome.storage.local.set(values, resolve);
-            if (dropOldToken) chrome.storage.local.remove(['v3Token'], write);
-            else write();
-        }));
-        savedV3 = { base, hasToken: !!token || (savedV3.hasToken && originOf(savedV3.base) === originOf(base)) };
-        v3BaseUrlInput.value = base;
-        v3TokenInput.value = '';
-        if (token) v3TokenInput.placeholder = V3_TOKEN_SAVED_PLACEHOLDER;
-        else if (!savedV3.hasToken) v3TokenInput.placeholder = 'spx_…';
-
-        // 必須在點擊當下要求權限，Chrome 才會跳出授權視窗
-        const origin = new URL(base).origin + '/*';
-        v3TestButton.disabled = true;
-        showV3Status('連線中…');
-        chrome.permissions.request({ origins: [origin] }, (granted) => {
-            if (chrome.runtime.lastError || !granted) {
-                v3TestButton.disabled = false;
-                showV3Status('未取得連線到 ' + new URL(base).host + ' 的權限', 'error');
-                return;
-            }
-            saved.then(() => chrome.runtime.sendMessage({ type: 'v3:ping' }, (response) => {
-                v3TestButton.disabled = false;
-                if (chrome.runtime.lastError || !response) {
-                    showV3Status('與背景程式通訊失敗', 'error');
-                    return;
-                }
-                if (response.ok) {
-                    showV3Status('已連線：' + (response.store || '（未命名門市）'), 'ok');
-                } else {
-                    showV3Status(v3ErrorText(response.error), 'error');
-                }
-            }));
-        });
+        list.forEach((e) => ul.appendChild(mk('li', {}, String(e.shipment_id))));
+    }
+    $('excludeClear').addEventListener('click', async () => {
+        const r = await S.set('nddExcludeList', []);
+        current.nddExcludeList = [];
+        renderExclude();
+        msg('excludeMsg', r.ok ? '已清空' : '儲存失敗', r.ok ? 'ok' : 'error');
     });
 
-    v3ClearButton.addEventListener('click', () => {
-        chrome.storage.local.get('v3BaseUrl', ({ v3BaseUrl }) => {
-            const base = normalizeV3Base(v3BaseUrl);
-            // 一併收回當初給 v3 網址的連線權限
-            if (base) chrome.permissions.remove({ origins: [new URL(base).origin + '/*'] }, () => void chrome.runtime.lastError);
-        });
-        savedV3 = { base: '', hasToken: false };
-        chrome.storage.local.remove(['v3BaseUrl', 'v3Token'], () => {
-            v3BaseUrlInput.value = '';
-            v3TokenInput.value = '';
-            v3TokenInput.placeholder = 'spx_…';
-            showV3Status('已清除 v3 連線設定');
-        });
+    // ---------- 裝箱條碼樣式 ----------
+    function checkPattern(src) {
+        try {
+            new RegExp(src, 'i');
+            return null;
+        } catch (e) {
+            return e.message;
+        }
+    }
+    function renderPatterns() {
+        $('nakedBoxPattern').value = current.nakedBoxPattern;
+        $('rfidPattern').value = current.rfidPattern;
+    }
+    $('patternSave').addEventListener('click', async () => {
+        const naked = $('nakedBoxPattern').value.trim();
+        const rfid = $('rfidPattern').value.trim();
+        const errs = [];
+        if (!naked) errs.push('裸箱碼樣式不能空白');
+        else if (checkPattern(naked)) errs.push('裸箱碼樣式錯誤：' + checkPattern(naked));
+        if (!rfid) errs.push('RFID 樣式不能空白');
+        else if (checkPattern(rfid)) errs.push('RFID 樣式錯誤：' + checkPattern(rfid));
+        if (errs.length) return msg('patternMsg', errs.join('\n'), 'error');
+        const r = await S.setMany({ nakedBoxPattern: naked, rfidPattern: rfid });
+        msg('patternMsg', r.ok ? '已儲存樣式' : '儲存失敗', r.ok ? 'ok' : 'error');
+    });
+    $('patternReset').addEventListener('click', async () => {
+        const d = S.defaults();
+        const r = await S.setMany({ nakedBoxPattern: d.nakedBoxPattern, rfidPattern: d.rfidPattern });
+        current.nakedBoxPattern = d.nakedBoxPattern;
+        current.rfidPattern = d.rfidPattern;
+        renderPatterns();
+        msg('patternMsg', r.ok ? '已恢復預設' : '儲存失敗', r.ok ? 'ok' : 'error');
     });
 
-    loadV3Settings();
-});
+    // ---------- 初始化 ----------
+    const versionEl = $('satVersion');
+    try {
+        if (versionEl && chrome.runtime && chrome.runtime.getManifest) versionEl.textContent = 'v' + chrome.runtime.getManifest().version;
+    } catch (_) {}
+
+    S.load().then((s) => {
+        current = s;
+        renderHomeForm();
+        $('slipTemplate').value = s.depositSlipTemplate == null ? '' : JSON.stringify(s.depositSlipTemplate, null, 2);
+        renderPreview();
+        renderMetrics();
+        renderExclude();
+        renderPatterns();
+        if (location.hash) {
+            const target = document.getElementById(location.hash.slice(1));
+            if (target && target.scrollIntoView) target.scrollIntoView();
+        }
+    });
+    S.onChange((changes, snap) => {
+        current = Object.assign({}, current, snap);
+        if (changes.nddExcludeList) renderExclude();
+        if (changes.multiStoreMetrics) renderMetrics();
+    });
+})();

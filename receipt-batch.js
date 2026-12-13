@@ -22,6 +22,9 @@
     let log = [];
     let timer = null;
 
+    // 印表機對應精靈存檔後，下次列印重新讀取門市設定
+    document.addEventListener('sat-printer-conf-changed', () => { printerMap = null; });
+
     const enabled = () => state.masterEnabled && !state.kioskModeEnabled && state.featureReceiptBatchEnabled;
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
     const onListPage = () => location.pathname.replace(/\/$/, '') === LIST_PATH;

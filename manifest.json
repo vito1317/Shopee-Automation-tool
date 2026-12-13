@@ -1,8 +1,9 @@
 {
     "manifest_version": 3,
     "name": "蝦皮自動化工具",
-    "version": "6.42.1",
-    "description": "整合多種蝦皮自動化功能。功能包誇:報到機/寄件機模式、自動叫號、自動結帳、自動播報語音(tts)、自動刷取物流單、自動完成隔日、裝箱時自動刷取隔日寄件、自動刷入電子檔、TO單列印時自動刷取、賣家寄件收據批次列印。可透過工具列圖示開關。(僅限蝦皮內部使用)*安裝或更新後請重新載入網站",
+    "version": "6.43.0",
+    "minimum_chrome_version": "111",
+    "description": "整合多種蝦皮自動化功能。功能包括：報到機/寄件機模式、自動叫號、自動下一步、自動播報語音（櫃位件數、外觀、證件提醒）、裝箱停頓播報與裸箱自動完成、自動刷取物流單、裝箱時自動刷取隔日寄件、自動刷入電子檔、TO單列印時自動刷取、清單列印、收據批次列印。可透過工具列圖示開關。（僅限蝦皮內部使用）*安裝或更新後請重新載入網站",
     "permissions": [
         "storage",
         "alarms",
@@ -29,6 +30,10 @@
             "128": "icons/icon128.png"
         }
     },
+    "options_ui": {
+        "page": "options.html",
+        "open_in_tab": true
+    },
     "icons": {
         "16": "icons/icon16.png",
         "48": "icons/icon48.png",
@@ -43,15 +48,46 @@
                 "https://sp.spx.shopee.tw/*"
             ],
             "js": [
+                "page/bridge.js"
+            ],
+            "world": "MAIN",
+            "run_at": "document_start"
+        },
+        {
+            "matches": [
+                "https://sp.spx.shopee.tw/*"
+            ],
+            "css": [
+                "content.css"
+            ],
+            "js": [
                 "context-guard.js",
                 "libs/pdf.min.js",
                 "libs/html5-qrcode.min.js",
                 "libs/pdf.worker.min.js",
+                "core/settings.js",
+                "core/router.js",
+                "core/api-bridge.js",
+                "core/speech.js",
+                "core/toast.js",
+                "core/dom.js",
+                "core/print.js",
                 "checkout-reader.js",
                 "pda-relay.js",
                 "checkin-select.js",
                 "content.js",
-                "receipt-batch.js"
+                "receipt-batch.js",
+                "shared/kiosk-hours.js",
+                "features/packing-logic.js",
+                "features/packing.js",
+                "features/checkout-logic.js",
+                "features/checkout.js",
+                "features/lists-logic.js",
+                "features/lists.js",
+                "features/kiosk-logic.js",
+                "features/kiosk.js",
+                "features/optional-logic.js",
+                "features/optional.js"
             ],
             "run_at": "document_start"
         }
@@ -67,9 +103,5 @@
                 "https://sp.spx.shopee.tw/*"
             ]
         }
-    ],
-    "options_ui": {
-        "page": "options.html",
-        "open_in_tab": true
-    }
+    ]
 }

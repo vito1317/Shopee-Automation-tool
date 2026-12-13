@@ -1,35 +1,116 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <title>蝦皮自動化工具 設定</title>
+    <title>蝦皮自動化工具：設定</title>
     <link rel="stylesheet" href="style.css">
-    <style>body { width: auto; max-width: 520px; margin: 24px auto; }</style>
+    <style>
+        body.sat-options { width: auto; max-width: 900px; margin: 0 auto; padding: 16px 24px 48px; }
+        .sat-options section { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 18px; margin: 14px 0; }
+        .sat-options h2 { font-size: 1.05em; margin: 0 0 6px; color: #111827; }
+        .sat-options .hint { font-size: 0.85em; color: #6b7280; margin: 0 0 10px; line-height: 1.5; }
+        .sat-options .grid { display: grid; grid-template-columns: 160px 1fr; gap: 6px 10px; align-items: center; }
+        .sat-options .grid input[type=text] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid #d1d5db; border-radius: 5px; }
+        .sat-options textarea { width: 100%; box-sizing: border-box; min-height: 240px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px; }
+        .sat-options .row-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+        .sat-options button { padding: 6px 14px; border-radius: 6px; border: 1px solid #c7d2fe; background: #eef2ff; color: #1e3a8a; cursor: pointer; }
+        .sat-options button.primary { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+        .sat-options .msg { font-size: 0.85em; margin-top: 6px; min-height: 1.2em; color: #4b5563; white-space: pre-wrap; }
+        .sat-options .msg.error { color: #b91c1c; }
+        .sat-options .msg.ok { color: #047857; }
+        .sat-options .slip-wrap { display: grid; grid-template-columns: 1fr 340px; gap: 12px; }
+        .sat-options iframe { width: 100%; height: 420px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
+        .sat-options ul.sat-list { margin: 6px 0; padding-left: 20px; font-size: 0.9em; }
+        .sat-options .metric { display: flex; gap: 6px; align-items: center; font-size: 0.9em; padding: 2px 0; }
+    </style>
 </head>
-<body>
-    <h2>蝦皮自動化工具 設定</h2>
-            <div class="feature-card">
-                <div class="feature-card__header">
-                    <span class="feature-card__icon">🔗</span>
-                    <span class="feature-card__title">v3 連線</span>
+<body class="sat-options">
+    <h3>蝦皮自動化工具：設定 <span id="satVersion"></span></h3>
+    <p class="hint">這裡放 popup 放不下的大型設定。存檔後已開啟的 SPX 分頁會自動套用。</p>
+
+    <section id="v3-connection">
+        <h2>v3 連線</h2>
+        <p class="hint">包裹外觀查詢、PDA 刷取／報到同步、報到機勾選、背景列印站都走這個連線。網址與金鑰只存在這台電腦（不同步、不寫 log）。</p>
+        <label class="v3-field">
+            <span>v3 網址</span>
+            <input type="url" id="v3BaseUrlInput" placeholder="https://v3.example.com" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="v3-field">
+            <span>連線金鑰</span>
+            <input type="password" id="v3TokenInput" placeholder="spx_…" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="v3-actions">
+            <button type="button" id="v3TestButton">測試連線</button>
+            <button type="button" id="v3ClearButton" class="v3-secondary">清除</button>
+        </div>
+        <div id="v3Status" class="v3-status"></div>
+    </section>
+
+    <section id="kiosk-home">
+        <h2>報到機首頁文案</h2>
+        <p class="hint">每欄最多 60 字；空白代表保留 SPX 原本的文字。需要在 popup 打開「報到機/寄件機模式 › 首頁文案自訂」才會生效。</p>
+        <div class="grid" id="kioskHomeForm"></div>
+        <div class="row-actions">
+            <button type="button" class="primary" id="kioskHomeSave">儲存首頁文案</button>
+            <button type="button" id="kioskHomeReset">全部清空（恢復 SPX 原文）</button>
+        </div>
+        <div class="msg" id="kioskHomeMsg"></div>
+    </section>
+
+    <section id="deposit-slip">
+        <h2>投庫單版型</h2>
+        <p class="hint">JSON 格式。留空並儲存＝使用內建的暫定版型。右側是即時預覽（以範例資料填入）。</p>
+        <div class="slip-wrap">
+            <div>
+                <textarea id="slipTemplate" spellcheck="false"></textarea>
+                <div class="row-actions">
+                    <button type="button" class="primary" id="slipSave">儲存版型</button>
+                    <button type="button" id="slipBuiltin">載入內建版型</button>
+                    <button type="button" id="slipClear">清除（改用內建）</button>
                 </div>
-                <div class="feature-card__body">
-                    <p class="v3-hint">包裹外觀播報找不到 SPX 包裹照片時，用物流單號向自家 v3 查詢店內拍照的結果；PDA 刷取／報到同步也走這個連線（只送物流單號與櫃位）。</p>
-                    <label class="v3-field">
-                        <span>v3 網址</span>
-                        <input type="url" id="v3BaseUrlInput" placeholder="https://v3.example.com" autocomplete="off" spellcheck="false">
-                    </label>
-                    <label class="v3-field">
-                        <span>連線金鑰</span>
-                        <input type="password" id="v3TokenInput" placeholder="spx_…" autocomplete="off" spellcheck="false">
-                    </label>
-                    <div class="v3-actions">
-                        <button type="button" id="v3TestButton">測試連線</button>
-                        <button type="button" id="v3ClearButton" class="v3-secondary">清除</button>
-                    </div>
-                    <div id="v3Status" class="v3-status"></div>
-                </div>
+                <div class="msg" id="slipMsg"></div>
             </div>
+            <iframe id="slipPreview" sandbox="" title="投庫單預覽"></iframe>
+        </div>
+    </section>
+
+    <section id="multi-store">
+        <h2>多店面板：要查的指標</h2>
+        <p class="hint">實驗性功能（popup › 資訊 › 多店面板）。指標存在這台電腦（不同步）。</p>
+        <div id="metricList"></div>
+        <div class="msg" id="metricMsg"></div>
+    </section>
+
+    <section id="ndd-exclude">
+        <h2>未打包提醒：本機排除清單</h2>
+        <p class="hint">在提醒橫幅上排除的件（只保留當天，隔天自動清空）。</p>
+        <ul class="sat-list" id="excludeList"></ul>
+        <div class="row-actions">
+            <button type="button" id="excludeClear">清空排除清單</button>
+        </div>
+        <div class="msg" id="excludeMsg"></div>
+    </section>
+
+    <section id="advanced-patterns">
+        <h2>進階：裝箱條碼樣式</h2>
+        <p class="hint">正規表示式（不分大小寫）。裸箱碼先判斷，再判斷物流箱 RFID。格式錯誤時不會儲存。</p>
+        <div class="grid">
+            <label for="nakedBoxPattern">裸箱碼樣式</label>
+            <input type="text" id="nakedBoxPattern" spellcheck="false" autocomplete="off">
+            <label for="rfidPattern">物流箱 RFID 樣式</label>
+            <input type="text" id="rfidPattern" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="row-actions">
+            <button type="button" class="primary" id="patternSave">儲存樣式</button>
+            <button type="button" id="patternReset">恢復預設</button>
+        </div>
+        <div class="msg" id="patternMsg"></div>
+    </section>
+
+    <script src="core/settings.js"></script>
+    <script src="features/kiosk-logic.js"></script>
+    <script src="features/optional-logic.js"></script>
     <script src="options.js"></script>
+    <script src="options-v3.js"></script>
 </body>
 </html>

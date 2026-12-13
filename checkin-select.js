@@ -17,15 +17,16 @@
 
     function loadSettings() {
         try {
-            chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled'], d => {
-                enabled = d.featureCheckinSelectEnabled === true && d.masterEnabled !== false;
+            // 開關放在「報到機」卡片：報到機模式開著就算數（報到機功能不看總開關）
+            chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled', 'kioskModeEnabled'], d => {
+                enabled = d.featureCheckinSelectEnabled === true && (d.kioskModeEnabled === true || d.masterEnabled !== false);
             });
         } catch (e) { enabled = false; }
     }
     loadSettings();
     try {
         chrome.storage.onChanged.addListener((c, area) => {
-            if (area === 'sync' && (c.featureCheckinSelectEnabled || c.masterEnabled)) loadSettings();
+            if (area === 'sync' && (c.featureCheckinSelectEnabled || c.masterEnabled || c.kioskModeEnabled)) loadSettings();
         });
     } catch (e) {}
 

@@ -62,9 +62,10 @@
         return found;
     }
 
-    // 手機末三碼：SPX 的遮罩元件（sensitive-component）；找不到時改找標籤為「手機／電話」的資訊欄。
+    // 手機末三碼：SPX 的遮罩元件（舊版 Vue 的 sensitive-component、新版 React 的 index_sensitiveContainer__雜湊，
+    // 後者只用「包含」比對，不寫死雜湊）；找不到時改找標籤為「手機／電話」的資訊欄。
     function readLastThree(root) {
-        const sources = [...root.querySelectorAll('.sensitive-component')];
+        const sources = [...root.querySelectorAll('.sensitive-component, [class*="index_sensitiveContainer"]')];
         if (sources.length === 0) {
             root.querySelectorAll('.info-item').forEach(item => {
                 const label = text(item.querySelector('.label'));
@@ -96,6 +97,8 @@
     }
 
     // 收款視窗中「實收現金」輸入框目前的值（空字串代表店員還沒輸入）。
+    // 注意：在 SPX 收款視窗（chunk 5666）裡，cash-received／cash-change 是 Vue 的 key，不是 class，
+    // 所以 .cash-received／.cash-change 在這個視窗一定找不到，實際上靠的是下面的標籤後備。這不是 bug。
     function readCashInput(root) {
         const item = root.querySelector('.cash-received') || findFieldByLabel(root, /實收|收取|cash received/i);
         const input = item && item.querySelector('input');
@@ -121,6 +124,58 @@
         if (!el) return null;
         const m = String(el.className).match(/id-verification--([a-z-]+)/);
         return m ? m[1] : null;
+    }
+
+    // 驗證狀態（新舊兩版）：回傳 'not-required'｜'verified'｜'need-verify-id'｜'unknown'。
+    // 舊版 Vue：class「id-verification--狀態」；新版 React：class 含 identity…VerificationStatus（雜湊後綴不比對）。
+    const NEW_VERIFICATION = [
+        ['identityNeedVerifyIdVerificationStatus', 'need-verify-id'],
+        ['identityVerifiedVerificationStatus', 'verified'],
+        ['identityNotRequiredVerificationStatus', 'not-required'],
+    ];
+    function readVerification(root) {
+        root = root || document;
+        const old = readIdVerification(root);
+        if (old) return ['not-required', 'verified', 'need-verify-id'].includes(old) ? old : 'unknown';
+        for (const [needle, status] of NEW_VERIFICATION) {
+            if (root.querySelector('[class*="' + needle + '"]')) return status;
+        }
+        return 'unknown';
+    }
+
+    // 報到號：舊版 .top-left .title、新版 class 含 index_title 的標題，只取「Queuing Number／報到」標籤後面的號碼。
+    // 只有自助模式才會顯示，拿不到回傳 ''。
+    const QUEUE_LABEL_RE = /(?:Queuing\s*Number|報到(?:號碼|號)?)\s*[:：]?\s*#?\s*([A-Za-z]?\d+)/i;
+    function readQueueNumber(root) {
+        root = root || document;
+        const candidates = [...root.querySelectorAll('.top-left .title, [class*="index_title"]')];
+        for (const el of candidates) {
+            const m = text(el).match(QUEUE_LABEL_RE);
+            if (m) return m[1];
+        }
+        return '';
+    }
+
+    // 刷件頁的應收總額（Total Collection）：舊版 .payment-info 第二格、新版 index_paymentInfoValue 第二格；
+    // 都找不到時用收款視窗的大字金額。SPX 沒有金額時顯示「-」，視為 0。
+    function amountOrDash(raw) {
+        const t = String(raw || '').trim();
+        if (/^[-－—–]+$/.test(t)) return 0;
+        return parseAmount(t);
+    }
+    function readScanTotal(root) {
+        root = root || document;
+        const groups = [
+            [...root.querySelectorAll('.payment-info .content')],
+            [...root.querySelectorAll('[class*="index_paymentInfoValue"]')],
+        ];
+        for (const cells of groups) {
+            if (cells.length >= 2) {
+                const n = amountOrDash(text(cells[1]));
+                if (n !== null) return n;
+            }
+        }
+        return readTotal(root);
     }
 
     function read(root) {
@@ -324,5 +379,9 @@
         return counts;
     }
 
-    window.SpxCheckoutReader = { read, readParcels, readScsItems, countByCabinet, parseAmount, formatAmount };
+    // read() 的輸出欄位維持不變（content.js 依賴）；新的讀取函式另外匯出。
+    window.SpxCheckoutReader = {
+        read, readParcels, readScsItems, countByCabinet, parseAmount, formatAmount,
+        readLastThree, readIdVerification, readVerification, readQueueNumber, readScanTotal, findFieldByLabel,
+    };
 })();
