@@ -21,7 +21,8 @@ document.addEventListener('DOMContentLoaded', () => {
         featureNextDayNDDModeEnabled: { el: document.getElementById('featureNextDayNDDModeSwitch'), parent: '#featureNextDayAutoScanSwitch' },
         featureToAutoScanEnabled: { el: document.getElementById('featureToAutoScanSwitch'), group: 'packing' },
         featureFileScanEnabled: { el: document.getElementById('featureFileScanSwitch'), group: 'assistance' },
-        featureReceiptBatchEnabled: { el: document.getElementById('featureReceiptBatchSwitch'), group: 'assistance' }
+        featureReceiptBatchEnabled: { el: document.getElementById('featureReceiptBatchSwitch'), group: 'assistance' },
+        featurePdaRelayEnabled: { el: document.getElementById('featurePdaRelaySwitch'), group: 'assistance' }
     };
     const otherFeaturesContainer = document.getElementById('other-features-container');
     const testKioskButton = document.getElementById('testKioskButton');

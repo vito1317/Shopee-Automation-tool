@@ -136,7 +136,7 @@ const OFFSCREEN_PATH = 'vision/offscreen.html';
 const V3_FETCH_TIMEOUT_MS = 5000;
 const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
 const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
-const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping']);
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session']);
 let offscreenCreating = null;
 
 function errorText(err) {
@@ -211,14 +211,18 @@ async function getV3Config() {
     return { base, token: String(v3Token), origin: new URL(base).origin };
 }
 
-async function v3Fetch(cfg, path) {
+async function v3Fetch(cfg, path, body) {
     const granted = await chrome.permissions.contains({ origins: [cfg.origin + '/*'] });
     if (!granted) return { ok: false, error: 'permission' };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), V3_FETCH_TIMEOUT_MS);
     try {
         const res = await fetch(cfg.base + path, {
-            headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/json' },
+            method: body === undefined ? 'GET' : 'POST',
+            body: body === undefined ? undefined : JSON.stringify(body),
+            headers: body === undefined
+                ? { Authorization: 'Bearer ' + cfg.token, Accept: 'application/json' }
+                : { Authorization: 'Bearer ' + cfg.token, Accept: 'application/json', 'Content-Type': 'application/json' },
             credentials: 'omit',
             cache: 'no-store',
             redirect: 'error',
@@ -289,6 +293,41 @@ async function handleV3Ping() {
     return { ok: true, store: cleanText(r.data.store, 60) };
 }
 
+// ---- PDA 刷取／報到同步（pda-relay.js 在蝦皮取件頁呼叫）：只送物流單號與櫃位，不送姓名電話 ----
+const RELAY_CODE_RE = /^[A-Z0-9#-]{3,40}$/;
+
+async function handleRelay(request) {
+    const cfg = await getV3Config();
+    if (!cfg) return { ok: false, error: 'not_configured' };
+    if (request.type === 'relay:take') {
+        const after = Math.max(0, Math.floor(Number(request.after) || 0));
+        const r = await v3Fetch(cfg, '/api/ext/relay?after=' + after);
+        if (!r.ok) return r;
+        const items = (Array.isArray(r.data && r.data.items) ? r.data.items : [])
+            .filter(i => i && Number.isInteger(i.id) && typeof i.code === 'string' && RELAY_CODE_RE.test(i.code))
+            .slice(0, 20)
+            .map(i => ({ id: i.id, code: i.code }));
+        return { ok: true, items };
+    }
+    if (request.type === 'relay:ack') {
+        const id = Math.floor(Number(request.id));
+        if (!(id > 0)) return { ok: false, error: 'bad_request' };
+        const status = request.status === 'done' ? 'done' : 'failed';
+        return v3Fetch(cfg, '/api/ext/relay/ack', { id, status, message: cleanText(request.message || '', 80) });
+    }
+    // relay:session
+    const parcels = (Array.isArray(request.parcels) ? request.parcels : []).slice(0, 60)
+        .map(p => ({
+            tracking: String((p && p.tracking) || '').toUpperCase(),
+            cabinet: String((p && p.cabinet) || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20),
+            scanned: !!(p && p.scanned)
+        }))
+        .filter(p => RELAY_CODE_RE.test(p.tracking));
+    const active = !!request.active && parcels.length > 0;
+    const task = String(request.task || '').replace(/[^A-Za-z0-9:_#-]/g, '').slice(0, 64) || 'task';
+    return v3Fetch(cfg, '/api/ext/relay/session', active ? { active: true, task, parcels } : { active: false });
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (!request || request.target === 'offscreen' || !APPEARANCE_MESSAGE_TYPES.has(request.type)) return false;
     if (!sender || sender.id !== chrome.runtime.id) return false;
@@ -298,6 +337,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         task = handleVisionAnalyze(request);
     } else if (request.type === 'v3:lookup') {
         task = handleV3Lookup(request);
+    } else if (request.type.startsWith('relay:')) {
+        if (!sender.tab) return false;
+        task = handleRelay(request);
     } else {
         // 測試連線只給設定頁用
         if (sender.tab) return false;

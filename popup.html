@@ -153,6 +153,10 @@
                         <label class="switch"><input type="checkbox" id="featureFileScanSwitch"><span class="slider round"></span></label>
                     </div>
                     <div class="setting" data-parent-group="assistance">
+                        <span class="setting-label">PDA 刷取／報到同步（需 v3 連線）</span>
+                        <label class="switch"><input type="checkbox" id="featurePdaRelaySwitch"><span class="slider round"></span></label>
+                    </div>
+                    <div class="setting" data-parent-group="assistance">
                         <span class="setting-label">賣家寄件收據批次列印</span>
                         <label class="switch"><input type="checkbox" id="featureReceiptBatchSwitch"><span class="slider round"></span></label>
                     </div>
@@ -165,7 +169,7 @@
                     <span class="feature-card__title">v3 連線</span>
                 </div>
                 <div class="feature-card__body collapsed">
-                    <p class="v3-hint">包裹外觀播報找不到 SPX 包裹照片時，用物流單號向自家 v3 查詢店內拍照的結果（只送物流單號）。</p>
+                    <p class="v3-hint">包裹外觀播報找不到 SPX 包裹照片時，用物流單號向自家 v3 查詢店內拍照的結果；PDA 刷取／報到同步也走這個連線（只送物流單號與櫃位）。</p>
                     <label class="v3-field">
                         <span>v3 網址</span>
                         <input type="url" id="v3BaseUrlInput" placeholder="https://v3.example.com" autocomplete="off" spellcheck="false">
