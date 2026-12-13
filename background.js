@@ -355,3 +355,121 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     task.then(sendResponse, err => sendResponse({ ok: false, error: errorText(err) }));
     return true;
 });
+
+// ---- 背景列印站：不用開 v3 列印站網頁，service worker 自己領列印工作交給本機 Turtle ----
+const BG_PRINT_ALARM = 'bg-print-keepalive';
+const TURTLE_BASE = 'https://printproxy.wms.shopeemobile.com:21317';
+let bgPrintRunning = false;
+
+async function turtleCall(path, body, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(TURTLE_BASE + path, {
+            method: body ? 'POST' : 'GET',
+            headers: body ? { 'Content-Type': 'application/json' } : undefined,
+            body: body ? JSON.stringify(body) : undefined,
+            credentials: 'omit',
+            cache: 'no-store',
+            signal: controller.signal
+        });
+        return await res.json();
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function turtleOnline() {
+    try {
+        const j = await turtleCall('/api/health', null, 3000);
+        const printers = ((j && j.data && j.data.printers) || []).map(p => (typeof p === 'string' ? p : (p && p.name) || ''));
+        return j && j.retcode === 0 ? { ok: true, printers } : { ok: false, printers: [] };
+    } catch (e) {
+        return { ok: false, printers: [] };
+    }
+}
+
+async function bgPrintJob(job, fallbackPrinter) {
+    const p = (job && job.payload) || {};
+    const device = p.device || fallbackPrinter || undefined;
+    const copies = Number(p.copies) || 1;
+    try {
+        let j;
+        if (job.kind === 'html') {
+            j = await turtleCall('/api/v2/print_html', { html_str: String(p.html || ''), device, width: p.width, height: p.height, repeat_times: copies }, 60000);
+        } else {
+            if (!/^https:\/\//.test(String(p.url || ''))) return { ok: false, message: '列印檔網址不正確' };
+            const orientation = p.orientation === 1 || p.orientation === 2 ? p.orientation : (Number(p.width) > Number(p.height) ? 2 : 1);
+            j = await turtleCall('/api/print', { file_path: p.url, device, width: p.width, height: p.height, begin_page: 0, end_page: 0, scale: 100, orientation, repeat_times: copies }, 60000);
+        }
+        return { ok: !!j && j.retcode === 0, message: (j && j.message) || (j && j.retcode === 0 ? '' : 'Turtle 錯誤') };
+    } catch (e) {
+        return { ok: false, message: e && e.name === 'AbortError' ? '列印逾時' : '連不到 Turtle 列印程式' };
+    }
+}
+
+async function bgPrintStationName() {
+    let { bgPrintStation } = await chrome.storage.local.get('bgPrintStation');
+    if (!bgPrintStation) {
+        bgPrintStation = '背景列印#' + Math.random().toString(36).slice(2, 6);
+        await chrome.storage.local.set({ bgPrintStation });
+    }
+    return bgPrintStation;
+}
+
+async function bgPrintEnabled() {
+    const { featureBgPrintEnabled } = await chrome.storage.sync.get('featureBgPrintEnabled');
+    return featureBgPrintEnabled === true;
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// 一直跑到開關關掉或 service worker 被收掉；alarm 每 30 秒會把它叫回來。
+// 每圈都會呼叫 chrome.storage（擴充 API），service worker 就不會因閒置被停掉。
+async function bgPrintLoop() {
+    if (bgPrintRunning) return;
+    bgPrintRunning = true;
+    let turtle = { ok: false, printers: [] };
+    let turtleCheckedAt = 0;
+    try {
+        while (await bgPrintEnabled()) {
+            const cfg = await getV3Config();
+            if (!cfg) { await sleep(10000); continue; }
+            if (!turtle.ok || Date.now() - turtleCheckedAt > 30000) {
+                turtle = await turtleOnline();
+                turtleCheckedAt = Date.now();
+                await chrome.storage.local.set({ bgPrintStatus: { turtle: turtle.ok, at: Date.now() } });
+            }
+            // Turtle 沒開就不領，工作留在佇列
+            if (!turtle.ok) { await sleep(5000); continue; }
+            const station = await bgPrintStationName();
+            const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15 }, 20000);
+            if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
+            for (const job of (r.data && r.data.jobs) || []) {
+                const res = await bgPrintJob(job, turtle.printers[0]);
+                if (!res.ok) turtleCheckedAt = 0; // 失敗就重新檢查 Turtle
+                await v3Fetch(cfg, '/api/ext/print/jobs/' + Number(job.id) + '/report', { station, ok: res.ok, error: res.ok ? null : String(res.message || '').slice(0, 250) });
+            }
+        }
+    } finally {
+        bgPrintRunning = false;
+    }
+}
+
+async function bgPrintSchedule() {
+    if (await bgPrintEnabled()) {
+        chrome.alarms.create(BG_PRINT_ALARM, { periodInMinutes: 0.5 });
+        bgPrintLoop();
+    } else {
+        chrome.alarms.clear(BG_PRINT_ALARM);
+    }
+}
+
+chrome.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === BG_PRINT_ALARM) bgPrintLoop();
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync' && changes.featureBgPrintEnabled) bgPrintSchedule();
+});
+chrome.runtime.onStartup.addListener(bgPrintSchedule);
+bgPrintSchedule();
