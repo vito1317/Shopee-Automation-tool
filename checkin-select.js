@@ -75,11 +75,15 @@
 
     function close() {
         clearTimeout(closeTimer);
+        demo = false;
         if (overlay) overlay.remove();
         overlay = null;
     }
 
+    let demo = false; // 預覽模式：假資料，不送出
+
     function save(all, chosen) {
+        if (demo) { log('預覽模式：不送出'); return; }
         const selected = all.filter(p => chosen.has(p.tracking));
         const unselected = all.filter(p => !chosen.has(p.tracking));
         try {
@@ -184,4 +188,17 @@
         show(groups);
     });
     log('已載入，開關', enabled ? '開' : '（讀取中）');
+
+    // 插件設定頁的「預覽」：用假包裹顯示勾選畫面（不查蝦皮、不送 v3）
+    try {
+        chrome.runtime.onMessage.addListener(msg => {
+            if (!msg || msg.action !== 'previewCheckinSelect') return;
+            show([{ parcels: [
+                { tracking: 'TW0000000001234', cod: 350 },
+                { tracking: 'TW0000000005678', cod: 0 },
+                { tracking: 'SPXTW00000009012', cod: 129 }
+            ] }]);
+            demo = true;
+        });
+    } catch (e) {}
 })();

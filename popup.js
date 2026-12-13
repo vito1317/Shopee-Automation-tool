@@ -280,3 +280,21 @@ document.addEventListener('DOMContentLoaded', () => {
     loadV3Settings();
     loadStatesAndInit();
 });
+// 報到機勾選畫面預覽（假資料，不查蝦皮、不送 v3）
+(function () {
+    const btn = document.getElementById('previewCheckinSelectBtn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+        chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+            const tab = tabs && tabs[0];
+            if (!tab || !/^https:\/\/sp\.spx\.shopee\.tw\//.test(tab.url || '')) {
+                btn.textContent = '請先切到蝦皮分頁';
+                return;
+            }
+            chrome.tabs.sendMessage(tab.id, { action: 'previewCheckinSelect' }, () => {
+                btn.textContent = chrome.runtime.lastError ? '請重新整理蝦皮分頁' : '已顯示';
+                setTimeout(() => { btn.textContent = '預覽'; }, 2500);
+            });
+        });
+    });
+})();
