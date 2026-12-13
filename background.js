@@ -404,13 +404,16 @@ async function turtleOnline() {
     }
 }
 
-async function bgPrintJob(job, fallbackPrinter) {
+async function bgPrintJob(job, fallbackPrinter, localPrinters) {
     const p = (job && job.payload) || {};
     // 收據與 TO／CT 標籤可各選一台印表機（插件設定頁）；沒選才用 SPX 印表機設定
     const { bgPrintReceiptPrinter, bgPrintLabelPrinter } = await chrome.storage.local.get(['bgPrintReceiptPrinter', 'bgPrintLabelPrinter']);
     const label = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) || /^(TO|CT|箱單)/.test(String(job.title || ''));
     const chosen = label ? bgPrintLabelPrinter : bgPrintReceiptPrinter;
-    const device = chosen || p.device || fallbackPrinter || undefined;
+    // SPX 印表機設定是整個門市共用的；這台電腦沒有那台印表機就不用它
+    const list = Array.isArray(localPrinters) ? localPrinters : [];
+    const spxDevice = p.device && (!list.length || list.includes(p.device)) ? p.device : '';
+    const device = chosen || spxDevice || fallbackPrinter || undefined;
     const copies = Number(p.copies) || 1;
     try {
         let j;
@@ -466,7 +469,7 @@ async function bgPrintLoop() {
             const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15 }, 20000);
             if (!r.ok) { await sleep(r.error === 'rate_limited' ? 10000 : 3000); continue; }
             for (const job of (r.data && r.data.jobs) || []) {
-                const res = await bgPrintJob(job, turtle.printers[0]);
+                const res = await bgPrintJob(job, turtle.printers[0], turtle.printers);
                 if (!res.ok) turtleCheckedAt = 0; // 失敗就重新檢查 Turtle
                 await v3Fetch(cfg, '/api/ext/print/jobs/' + Number(job.id) + '/report', { station, ok: res.ok, error: res.ok ? null : String(res.message || '').slice(0, 250) });
             }
