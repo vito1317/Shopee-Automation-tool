@@ -99,19 +99,17 @@
     function show(groups) {
         close();
         const all = groups.flatMap(g => g.parcels);
-        if (all.length < 2) {
-            if (all.length === 1) save(all, new Set(all.map(p => p.tracking)));
-            return; // 只有一件不用選
-        }
+        if (!all.length) return;
+        const single = all.length === 1; // 只有一件：顯示確認畫面
         const chosen = new Set(all.map(p => p.tracking));
         const style = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;';
         overlay = el('div', { style: { cssText: style } });
         overlay.style.cssText = style;
         const box = el('div');
         box.style.cssText = 'background:#fff;border-radius:24px;padding:28px;width:min(720px,94vw);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.35);';
-        const title = el('div', { textContent: '這次要拿哪幾件？' });
+        const title = el('div', { textContent: single ? '確認要領取這件包裹嗎？' : '這次要拿哪幾件？' });
         title.style.cssText = 'font-size:34px;font-weight:900;color:#0f172a;margin-bottom:6px;';
-        const sub = el('div', { textContent: '取消勾選這次不拿的包裹，再按「確定」。全部都拿請按「全部都拿」。' });
+        const sub = el('div', { textContent: single ? '確認無誤請按「確認領取」。' : '取消勾選這次不拿的包裹，再按「確定」。全部都拿請按「全部都拿」。' });
         sub.style.cssText = 'font-size:18px;color:#475569;margin-bottom:18px;';
         box.append(title, sub);
 
@@ -128,7 +126,7 @@
 
         for (const p of all) {
             const cb = el('input', { type: 'checkbox', checked: true });
-            cb.style.cssText = 'width:34px;height:34px;accent-color:#ee4d2d;flex:none;';
+            cb.style.cssText = 'width:34px;height:34px;accent-color:#ee4d2d;flex:none;' + (single ? 'display:none;' : '');
             const label = el('label', {}, [
                 cb,
                 el('span', { textContent: '單號末四碼 ' + p.tracking.slice(-4) }),
@@ -152,7 +150,11 @@
         confirmBtn.style.cssText = btnCss + 'background:#ee4d2d;color:#fff;';
         allBtn.addEventListener('click', () => { save(all, new Set(all.map(p => p.tracking))); close(); });
         confirmBtn.addEventListener('click', () => { if (chosen.size) { save(all, chosen); close(); } });
-        const row = el('div', {}, [allBtn, confirmBtn]);
+        if (single) {
+            summary.style.display = 'none';
+            confirmBtn.textContent = '確認領取';
+        }
+        const row = el('div', {}, single ? [confirmBtn] : [allBtn, confirmBtn]);
         row.style.cssText = 'display:flex;gap:14px;';
         box.append(row);
         overlay.append(box);
@@ -184,7 +186,7 @@
         for (const r of list.slice(0, 5)) {
             try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
         }
-        log('查到包裹數', groups.map(g => g.parcels.length).join('+'), '（兩件以上才會跳出勾選）');
+        log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
         show(groups);
     });
     log('已載入，開關', enabled ? '開' : '（讀取中）');
