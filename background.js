@@ -414,8 +414,9 @@ async function bgPrintJob(job, fallbackPrinter) {
             j = await turtleCall('/api/v2/print_html', { html_str: String(p.html || ''), device, width: p.width, height: p.height, repeat_times: copies }, 60000);
         } else {
             if (!/^https:\/\//.test(String(p.url || ''))) return { ok: false, message: '列印檔網址不正確' };
-            const orientation = p.orientation === 1 || p.orientation === 2 ? p.orientation : (Number(p.width) > Number(p.height) ? 2 : 1);
-            j = await turtleCall('/api/print', { file_path: p.url, device, width: p.width, height: p.height, begin_page: 0, end_page: 0, scale: 100, orientation, repeat_times: copies }, 60000);
+            // 跟蝦皮網頁一樣：寬 > 高 的標籤（TO／CT 100×50）用 xypython 引擎，方向一律 1
+            const pdfTools = p.pdf_tools === 'xypython' || Number(p.width) > Number(p.height) ? 'xypython' : 'sumatra';
+            j = await turtleCall('/api/print', { file_path: p.url, device, width: p.width, height: p.height, begin_page: 0, end_page: 0, scale: 100, orientation: 1, pdf_tools: pdfTools, repeat_times: copies }, 60000);
         }
         return { ok: !!j && j.retcode === 0, message: (j && j.message) || (j && j.retcode === 0 ? '' : 'Turtle 錯誤') };
     } catch (e) {
