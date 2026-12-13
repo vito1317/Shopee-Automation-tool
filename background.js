@@ -330,7 +330,9 @@ async function handleRelay(request) {
         .filter(p => RELAY_CODE_RE.test(p.tracking));
     const active = !!request.active && parcels.length > 0;
     const task = String(request.task || '').replace(/[^A-Za-z0-9:_#-]/g, '').slice(0, 64) || 'task';
-    return v3Fetch(cfg, '/api/ext/relay/session', active ? { active: true, task, parcels } : { active: false });
+    // 取件人電話末三碼（只送 3 位數字）
+    const suffix = /^\d{3}$/.test(String(request.suffix || '')) ? String(request.suffix) : '';
+    return v3Fetch(cfg, '/api/ext/relay/session', active ? { active: true, task, parcels, suffix } : { active: false });
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {

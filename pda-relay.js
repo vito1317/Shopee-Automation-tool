@@ -198,10 +198,12 @@
             photo: p.photoUrl || '',
             item: items.get(p.trackingNo) || ''
         }));
-        const sig = key + ':' + payload.filter(p => p.scanned).length;
+        let suffix = '';
+        try { suffix = String((reader.read(document) || {}).lastThree || '').replace(/\D/g, '').slice(-3); } catch (e) { suffix = ''; }
+        const sig = key + ':' + payload.filter(p => p.scanned).length + ':' + suffix;
         if (sig === lastSession.sig && now - lastSession.at < SESSION_HEARTBEAT_MS) return;
         lastSession = { key, sig, at: now, active: true };
-        await send({ type: 'relay:session', active: true, task: key, parcels: payload });
+        await send({ type: 'relay:session', active: true, task: key, parcels: payload, suffix });
     }
 
     // 店員在電腦上手動刷的也算「已刷」
