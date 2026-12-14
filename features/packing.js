@@ -177,6 +177,9 @@
     '#sat-ndd-banner .sat-ndd-banner__list{align-self:stretch;max-height:40vh;overflow:auto;margin-top:6px;padding:6px;border-radius:4px;background:#fff;color:#222;font:14px/1.5 var(--sat-font,sans-serif);text-align:left}',
     '#sat-ndd-banner .sat-ndd-banner__list label{display:block}',
     '#sat-ndd-banner .sat-ndd-banner__add{margin-top:4px}',
+    '#sat-ndd-banner{touch-action:none}',
+    '#sat-ndd-banner.is-dragging{cursor:grabbing;opacity:.9;user-select:none}',
+    '#sat-ndd-banner .sat-ndd-banner__grip{position:absolute;top:2px;left:6px;font-size:16px;line-height:1;opacity:.8;cursor:grab;user-select:none}',
   ].join('\n');
   function ensurePackCss() {
     if (doc.getElementById('sat-packing-css')) return;
@@ -1702,6 +1705,52 @@
     const p = (n) => (n < 10 ? '0' : '') + n;
     return p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+  // ---- 提醒框可拖曳：位置存 chrome.storage.local（所有分頁共用）----
+  const BANNER_POS_KEY = 'nddBannerPos';
+  function placeBanner(b, pos) {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') {
+      b.style.left = ''; b.style.top = ''; b.style.transform = '';
+      return;
+    }
+    const w = b.offsetWidth || 350, h = b.offsetHeight || 100;
+    const x = Math.min(Math.max(0, pos.x), Math.max(0, root.innerWidth - w));
+    const y = Math.min(Math.max(0, pos.y), Math.max(0, root.innerHeight - 40));
+    b.style.left = x + 'px'; b.style.top = y + 'px'; b.style.transform = 'none';
+    void h;
+  }
+  function makeBannerDraggable(b) {
+    lget(BANNER_POS_KEY).then((pos) => placeBanner(b, pos)).catch(() => {});
+    let drag = null;
+    let justDragged = false;
+    b.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button, input, label, a, .sat-ndd-banner__list')) return;
+      const r = b.getBoundingClientRect();
+      drag = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false, id: e.pointerId };
+    });
+    b.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (!drag.moved) { drag.moved = true; b.classList.add('is-dragging'); try { b.setPointerCapture(e.pointerId); } catch (_) {} }
+      placeBanner(b, { x: drag.ox + dx, y: drag.oy + dy });
+    });
+    const end = (e) => {
+      if (!drag || (e && e.pointerId !== drag.id)) return;
+      if (drag.moved) {
+        justDragged = true;
+        setTimeout(() => (justDragged = false), 0);
+        b.classList.remove('is-dragging');
+        lset({ [BANNER_POS_KEY]: { x: parseFloat(b.style.left) || 0, y: parseFloat(b.style.top) || 0 } });
+      }
+      drag = null;
+    };
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointercancel', end);
+    // 拖完放開不要觸發「前往裝箱頁」
+    b.addEventListener('click', (e) => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+    // 視窗縮小時拉回畫面內
+    root.addEventListener('resize', () => { if (b.isConnected && b.style.transform === 'none') placeBanner(b, { x: parseFloat(b.style.left), y: parseFloat(b.style.top) }); });
+  }
   function renderBanner(ctx, o) {
     let b = doc.getElementById('sat-ndd-banner');
     const hide = ss.get('sat.nddBannerHide');
@@ -1718,8 +1767,9 @@
       b.id = 'sat-ndd-banner';
       b.className = 'sat-ndd-banner';
       b.setAttribute('role', 'alert');
-      b.title = '請盡速打包 NDD（點文字前往裝箱頁）';
+      b.title = '請盡速打包 NDD（點文字前往裝箱頁；按住拖曳可移動，雙擊左上角 ⠿ 回到原位）';
       (doc.body || doc.documentElement).appendChild(b);
+      makeBannerDraggable(b);
     }
     b.dataset.sig = sig;
     // 版面對齊 SPX Point 的 Reminder_packing_status：置中紅框、一行一個數字、底下一行時限
@@ -1791,6 +1841,16 @@
       box.appendChild(add);
       kids.push(box);
     }
+    const grip = doc.createElement('span');
+    grip.className = 'sat-ndd-banner__grip';
+    grip.textContent = '⠿';
+    grip.title = '按住拖曳移動；雙擊回到原位';
+    grip.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      lset({ [BANNER_POS_KEY]: null });
+      placeBanner(b, null);
+    });
+    kids.unshift(grip);
     b.replaceChildren.apply(b, kids);
   }
   R.register({

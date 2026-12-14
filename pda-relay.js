@@ -199,14 +199,16 @@
             if (on) {
                 const tag = document.createElement('span');
                 tag.textContent = '不取・等退回';
-                tag.style.cssText = 'padding:2px 8px;border-radius:6px;background:#b91c1c;color:#fff;font-size:12px;font-weight:900;';
+                tag.style.cssText = 'padding:4px 10px;border-radius:8px;background:#b91c1c;color:#fff;font-size:14px;font-weight:900;';
                 box.append(tag);
             }
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.textContent = on ? '取消標記' : '標記不取';
+            btn.textContent = on ? '✕ 取消標記' : '⚑ 客人不取（等退回）';
             btn.title = on ? '客人改口要拿：拿掉「不取・等退回」標記' : '客人說這件不取、要等退回（只標註，仍可領取）';
-            btn.style.cssText = 'padding:1px 8px;border-radius:6px;border:1px solid ' + (on ? '#b91c1c;color:#b91c1c' : '#94a3b8;color:#475569') + ';background:#fff;font-size:12px;font-weight:700;cursor:pointer;';
+            btn.style.cssText = on
+                ? 'padding:4px 10px;border-radius:8px;border:2px solid #b91c1c;color:#b91c1c;background:#fff;font-size:13px;font-weight:800;cursor:pointer;'
+                : 'padding:5px 12px;border-radius:8px;border:none;color:#fff;background:#f97316;font-size:14px;font-weight:900;cursor:pointer;box-shadow:0 2px 6px rgba(249,115,22,.45);';
             btn.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); toggleRefused(tn); }, true);
             btn.addEventListener('mousedown', ev => ev.stopPropagation(), true);
             box.append(btn);
