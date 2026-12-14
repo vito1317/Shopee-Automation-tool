@@ -125,9 +125,71 @@
     }
     window.addEventListener('spx-ext-checkin-filter-result', e => log('過濾結果', e.detail));
 
+    // ---- 直接改包裹頁畫面上的件數／金額（SPX 重畫時再改回來，離開包裹頁就停）----
+    let domPlan = null;
+    let domTimer = null;
+    const visibleEl = (el) => !!(el && (el.offsetParent !== null || el.getClientRects().length > 0));
+    function valueFor(scope, labelRe) {
+        for (const el of scope.querySelectorAll('*')) {
+            if (el.children.length) continue;
+            if (!labelRe.test((el.textContent || '').trim())) continue;
+            // 往上找到同一列，取列裡最後一個不是標籤的葉節點
+            let row = el.parentElement;
+            for (let i = 0; i < 3 && row; i++, row = row.parentElement) {
+                const leaves = [...row.querySelectorAll('*')].filter(x => !x.children.length && x !== el && (x.textContent || '').trim() !== '' && !x.contains(el));
+                if (leaves.length) return leaves[leaves.length - 1];
+            }
+        }
+        return null;
+    }
+    function setText(el, text) {
+        if (el && el.textContent !== text) el.textContent = text;
+    }
+    const money = (n) => '$' + Math.round(n).toLocaleString();
+    function applyDomFilter() {
+        if (!domPlan) return;
+        const page = document.querySelector('.sp-parcel-collection');
+        if (!page || !visibleEl(page)) { if (Date.now() > domPlan.until) stopDomFilter(); return; }
+        domPlan.until = Date.now() + 5000;
+        const cards = [...page.querySelectorAll('.sp-parcel-card-group > .sp-parcel-card, .sp-parcel-card')].filter((c, i, a) => a.indexOf(c) === i && !c.parentElement.closest('.sp-parcel-card'));
+        let sumCount = 0, sumAmount = 0, anyChecked = false;
+        cards.forEach((card, i) => {
+            const g = domPlan.groups[i];
+            if (!g) return;
+            setText(valueFor(card, /^待取件包裹[:：]?$/), String(g.count));
+            const amt = valueFor(card, /^貨到付款總金額[:：]?$/);
+            if (amt && g.amount > 0) setText(amt, money(g.amount));
+            if (card.classList.contains('checked') || cards.length === 1) {
+                anyChecked = true; sumCount += g.count; sumAmount += g.amount;
+            }
+        });
+        if (!anyChecked) return;
+        // 底部合計（在卡片外面）
+        const bottom = [...page.querySelectorAll('.sp-parcel-info, .sp-operation-panel')].find(visibleEl) || page;
+        const cnt = valueFor(bottom, /^包裹[:：]?$/);
+        if (cnt && !cnt.closest('.sp-parcel-card')) setText(cnt, String(sumCount));
+        const tot = valueFor(bottom, /^貨到付款總金額[:：]?$/);
+        if (tot && !tot.closest('.sp-parcel-card')) setText(tot, money(sumAmount));
+    }
+    function stopDomFilter() {
+        clearInterval(domTimer); domTimer = null; domPlan = null;
+    }
+    function startDomFilter(chosen) {
+        const groups = currentGroups.map(g => {
+            const sel = g.parcels.filter(p => chosen.has(p.tracking));
+            return { count: sel.length, amount: sel.reduce((s, p) => s + p.cod, 0) };
+        });
+        domPlan = { groups, until: Date.now() + 60000 };
+        clearInterval(domTimer);
+        applyDomFilter();
+        domTimer = setInterval(applyDomFilter, 300);
+        log('畫面過濾', groups.map(g => g.count).join('+'), '件');
+    }
+
     function save(all, chosen) {
         if (demo) { log('預覽模式：不送出'); return; }
-        if (all.some(p => !chosen.has(p.tracking))) filterSpxScreen(chosen);
+        if (all.some(p => !chosen.has(p.tracking))) { filterSpxScreen(chosen); startDomFilter(chosen); }
+        else stopDomFilter();
         const selected = all.filter(p => chosen.has(p.tracking));
         const unselected = all.filter(p => !chosen.has(p.tracking));
         try {

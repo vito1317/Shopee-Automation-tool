@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.43.9
+# 蝦皮自動化工具 v6.43.10
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.43.9-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.43.10-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.43.10 更新說明
+
+- 修正勾選包裹後，包裹頁還是顯示全部件數：改成直接改包裹頁畫面上的「待取件包裹」「貨到付款總金額」與底部的「包裹」合計，SPX 重畫時會自動再改回來。
 
 ## v6.43.9 更新說明
 
