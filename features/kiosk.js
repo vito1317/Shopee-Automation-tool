@@ -9,7 +9,7 @@
  *   kiosk.keyboard  kioskKeyboardBridge：實體鍵盤 → 螢幕鍵盤（只送冒泡的 mouseup）、逾時框處理、確認後自鎖（K1）
  *   kiosk.phone09   kioskPhone09Guard：客人重打 09 時詢問（影子緩衝，K8）
  *   kiosk.verify    kioskVerifyChooser：PIN 步驟的驗證方式三選一（K4、K12、K17）
- *   kiosk.cash      kioskCashConfirm：取號前確認現金／證件（K2、K3、K6、K12）
+ *   kiosk.cash      kioskCashConfirm：包裹頁一出現先確認現金／證件（SPX Point 順序），沒確認就按列印時攔下（K2、K3、K6、K12）
  *   kiosk.home      kioskHomeTextsEnabled：首頁文案（K16）
  *   kiosk.closing   kioskClosingNotice：營業時間橫幅、打烊倒數、打烊遮罩 #kiosk-overlay（從 content.js 搬過來）
  *
@@ -100,6 +100,22 @@
     amount: '.sp-parcel-info .sp-parcel-info-row:first-child .sp-info-value',
   };
 
+  // 跟視窗有交集才算在畫面上（SPX Point 會把 PIN 步驟留在 DOM 裡、移到 left:-9999px）
+  function onScreen(el) {
+    if (!vis(el)) return false;
+    const r = el.getBoundingClientRect();
+    const w = root.innerWidth || doc.documentElement.clientWidth || 0;
+    const h = root.innerHeight || doc.documentElement.clientHeight || 0;
+    return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
+  }
+  // PIN 步驟：一定要真的在畫面上，而且包裹頁在畫面上時以包裹頁為準
+  function pinEl() {
+    const pc = firstVisible(SEL.parcel);
+    if (pc && onScreen(pc)) return null;
+    const list = doc.querySelectorAll(SEL.pinStep);
+    for (let i = 0; i < list.length; i++) if (onScreen(list[i])) return list[i];
+    return null;
+  }
   const currentPanel = () => firstVisible(SEL.panel);
   const phonePanel = () => firstVisible(SEL.phonePanel);
   const parcelPage = () => firstVisible(SEL.parcel);
@@ -111,7 +127,7 @@
   function step() {
     const pc = parcelPage();
     if (pc) return pc.classList.contains('progress-bar-center') ? 'printing' : 'parcel';
-    if (firstVisible(SEL.pinStep)) return 'pin';
+    if (pinEl()) return 'pin';
     if (phonePanel()) return 'phone';
     return 'none';
   }
@@ -231,6 +247,40 @@
     '.sat-kiosk-modal--verify .sat-kiosk-card__key{background:rgba(255,255,255,.25);color:#fff;font-size:.7em;vertical-align:middle}',
     '.sat-kiosk-modal--verify .sat-kiosk-card__desc{font-size:clamp(15px,1.7vw,21px);font-weight:bold;color:#fff;margin-top:8px}',
     '.sat-kiosk-modal--verify .sat-kiosk-card--disabled{opacity:.35}',
+    // ---- SPX Point 樣式的黑色全螢幕確認框（09 重打、現金／證件確認、不足、非全領） ----
+    '.sat-confirm-overlay.sat-kiosk-modal--dark{background:rgba(0,0,0,.85)}',
+    '.sat-kiosk-modal--dark .sat-confirm{background:transparent;box-shadow:none;border:none;max-width:96vw;width:100%;padding:24px;text-align:center;color:#fff;display:flex;flex-direction:column;align-items:center}',
+    '.sat-kiosk-modal--dark .sat-confirm__title{font-size:clamp(34px,5.2vw,68px);font-weight:bold;color:#fff;line-height:1.35;margin:0 0 .25em}',
+    '.sat-kiosk-modal--dark .sat-confirm__body{display:flex;flex-direction:column;align-items:center}',
+    '.sat-kiosk-modal--dark .sat-confirm__line{font-size:clamp(28px,4.4vw,58px);font-weight:bold;color:#fff;line-height:1.35;margin:.1em 0}',
+    '.sat-kiosk-modal--dark .sat-confirm__line:empty{display:none}',
+    '.sat-kiosk-modal--dark .sat-confirm__buttons{justify-content:center;flex-wrap:nowrap;gap:clamp(20px,3vw,40px);padding:20px;margin-top:clamp(12px,2vh,24px)}',
+    '.sat-kiosk-modal--dark .sat-confirm__btn{font-size:clamp(24px,3.3vw,42px);line-height:1.1;font-weight:bold;padding:clamp(28px,4.6vw,60px);border:none;border-radius:4px;background:#1485d0;color:#fff;box-shadow:0 6px 16px rgba(0,0,0,.25);cursor:pointer;display:inline-flex;align-items:center;gap:.4em;transition:transform .15s,opacity .2s}',
+    '.sat-kiosk-modal--dark .sat-confirm__btn:active{transform:scale(.97)}',
+    '.sat-kiosk-modal--dark .sat-confirm__key{background:rgba(255,255,255,.25);color:#fff;border:none;font-size:.6em;min-width:1.5em;padding:.1em .3em;border-radius:6px}',
+    '.sat-kiosk-modal--dark .sat-kiosk-btn--blue{background:#1485d0}',
+    '.sat-kiosk-modal--dark .sat-kiosk-btn--red{background:#fb4c4c}',
+    '.sat-kiosk-modal--dark .sat-kiosk-btn--orange{background:#fb4d2a}',
+    '.sat-kiosk-modal--dark .sat-kiosk-btn--hold{opacity:.5;cursor:not-allowed}',
+    '.sat-kiosk-modal--dark .sat-confirm__countdown{color:rgba(255,255,255,.8);text-align:center;font-size:clamp(18px,2.2vw,30px);font-weight:bold;margin-top:8px}',
+    '.sat-kiosk-modal--alert .sat-confirm__title{color:#ff2b2b}',
+    '.sat-kiosk-modal--nobtn .sat-confirm__buttons{display:none}',
+    '.sat-kiosk-modal--partial .sat-confirm__title{font-size:clamp(34px,5.2vw,68px)}',
+    '.sat-kiosk-modal--partial .sat-confirm__line:last-child{font-size:clamp(20px,2.8vw,36px)}',
+    // 電話鍵盤上方的紅字提醒（大小用 SPX 自己的 rem，跟原頁面一起縮放）
+    '#sat-kiosk-09-reminder{color:red;font-weight:bold;padding:10px;font-size:.19rem;width:100%;box-sizing:border-box;display:flex;justify-content:flex-start}',
+    // 包裹頁字級（SPX Point 的 Checkin_machine_CSS_style，只限包裹頁、只在 kiosk.cash 開著時）
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .header-title{padding:.16042rem .39146rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .ssc-alert-warning{padding-top:.2224rem !important;padding-bottom:.2224rem !important;padding-left:.33333rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .ssc-alert-warning-icon{top:.19542rem !important;left:.12667rem !important;width:.26667rem !important;height:.26667rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .ssc-alert-title{font-size:.25667rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .print-btn-big{font-size:.29917rem !important;line-height:.33917rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-parcel-label{font-size:.22917rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-info-value{font-size:.5rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-tip-container{top:-.725rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-info-panel{height:1.98rem !important;justify-content:space-around !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-parcel-info{font-size:.35rem !important;line-height:.52rem !important}',
+    'html.sat-kiosk-parcel-tweaks .sp-parcel-collection .sp-operation-panel{width:100% !important}',
     '#sat-kiosk-pin-cancel{position:fixed;right:16px;bottom:16px;z-index:var(--sat-z-modal,100000);font-size:20px;font-weight:bold;padding:14px 22px;border-radius:8px;border:none;background:#ff4747;color:#fff;cursor:pointer}',
     '.sat-kiosk-cards{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;margin-top:12px}',
     '.sat-kiosk-card{flex:1 1 200px;max-width:260px;border:2px solid #e2e8f0;border-radius:14px;padding:18px 14px;text-align:center;cursor:pointer;background:#fff}',
@@ -251,22 +301,70 @@
 
   // ---------- 模態框（SatUI.confirm，kind 'kiosk'；同時只開一個） ----------
   let modal = null; // {p, owner}
+  // cfg 另外支援（SatUI 不認得、會忽略）：
+  //   variant: 字串或陣列 → 多加 .sat-kiosk-modal--<variant>（例如 'dark'＝SPX Point 的黑色半透明全螢幕）
+  //   options[].tone: 'blue'|'red'|'orange' → 按鈕顏色
+  //   options[].holdMs: 開啟後這段時間內按鈕停用、標籤後面顯示倒數「(3)」，對應的數字鍵／Enter 也不理（SPX Point 的 Waiting_for_confirmation）
   function openKioskModal(ctx, owner, cfg) {
     ensureStyle();
     const openedStep = step();
     const href = String(root.location.href);
+    const opts = Array.isArray(cfg.options) ? cfg.options : [];
+    const openedAt = Date.now();
+    const held = (o) => o && o.holdMs > 0 && Date.now() - openedAt < o.holdMs;
     // 每次有按鍵就對模態框送一次 mouseup，讓 SPX 的閒置計時器重設（K10）；這個監聽比 SatUI 的早登記，所以先執行
     const keyOff = ctx.on(root, 'keydown', (e) => {
-      if (!e.repeat && modal && modal.p === p) {
+      if (!modal || modal.p !== p) return;
+      if (!e.repeat) {
         const ov = doc.getElementById('sat-confirm');
         if (ov) fireMouseUp(ov);
       }
+      // 倒數中的選項：吞掉對應的數字鍵與 Enter（primary 倒數中時），不讓 SatUI 選到
+      const a = L.codeToAction(e.code);
+      let target = null;
+      if (a && a.type === 'digit') target = opts.find((o) => String(o.key) === a.digit);
+      else if (a && a.type === 'enter') target = opts.find((o) => o.primary);
+      if (held(target)) swallow(e);
     }, true);
     const p = root.SatUI.confirm(Object.assign({ kind: 'kiosk', cancelValue: 'aborted', ignoreKeysMs: 800 }, cfg));
     modal = { p, owner };
     const ov = doc.getElementById('sat-confirm');
+    let holdTimer = null;
     if (ov) {
       ov.classList.add('sat-kiosk-modal', 'sat-kiosk-modal--' + owner);
+      [].concat(cfg.variant || []).forEach((v) => ov.classList.add('sat-kiosk-modal--' + v));
+      const holds = [];
+      opts.forEach((o) => {
+        const btn = ov.querySelector('.sat-confirm__btn[data-key="' + String(o.key) + '"]');
+        if (!btn) return;
+        if (o.tone) btn.classList.add('sat-kiosk-btn--' + o.tone);
+        if (o.holdMs > 0) {
+          const lab = btn.querySelector('.sat-confirm__label');
+          holds.push({ o, btn, lab, text: lab ? lab.textContent : '' });
+        }
+      });
+      const paintHolds = () => {
+        let any = false;
+        holds.forEach((h) => {
+          const left = Math.ceil((openedAt + h.o.holdMs - Date.now()) / 1000);
+          const on = left > 0;
+          any = any || on;
+          h.btn.disabled = on;
+          h.btn.classList.toggle('sat-kiosk-btn--hold', on);
+          if (h.lab) {
+            const t = on ? h.text + ' (' + left + ')' : h.text;
+            if (h.lab.textContent !== t) h.lab.textContent = t;
+          }
+        });
+        if (!any && holdTimer) {
+          clearInterval(holdTimer);
+          holdTimer = null;
+        }
+      };
+      if (holds.length) {
+        paintHolds();
+        holdTimer = setInterval(paintHolds, 250);
+      }
       fireMouseUp(ov); // 開模態框時送一次，讓 SPX 重設閒置計時（K10）
     }
     // K10：換路由、換步驟、逾時框出現、包裹頁消失 → 關掉，不做其他事
@@ -279,6 +377,7 @@
     const result = p.then((v) => {
       stopWatch();
       keyOff();
+      if (holdTimer) clearInterval(holdTimer);
       if (modal && modal.p === p) modal = null;
       return v;
     });
@@ -588,9 +687,10 @@
           const m = openKioskModal(ctx, 'phone09', {
             title: TEXT.g09Title,
             body: TEXT.g09Body,
+            variant: 'dark',
             options: [
-              { key: '1', label: TEXT.g09Clear, value: 'clear', primary: true },
-              { key: '2', label: TEXT.g09Keep, value: 'keep' },
+              { key: '1', label: TEXT.g09Clear, value: 'clear', primary: true, tone: 'red' },
+              { key: '2', label: TEXT.g09Keep, value: 'keep', tone: 'blue' },
             ],
             timeoutMs: tune().guard09Ms || 10000,
             timeoutValue: 'keep', // 逾時一律保留：不會刪除任何東西
@@ -634,9 +734,29 @@
       };
       ctx.on(doc, 'mouseup', onPtr, true);
       ctx.on(doc, 'touchend', onPtr, true);
+      // 電話鍵盤上方的紅字提醒「*已自動帶入09開頭，無須重複輸入」（只在前綴是 09 時）
+      const removeReminder = () => {
+        const r = doc.getElementById('sat-kiosk-09-reminder');
+        if (r) r.remove();
+      };
+      const placeReminder = (panel) => {
+        if (!panel || !prefixIs09(panel) || !panel.parentNode) return removeReminder();
+        let r = doc.getElementById('sat-kiosk-09-reminder');
+        if (!r) {
+          r = doc.createElement('div');
+          r.id = 'sat-kiosk-09-reminder';
+          const t = doc.createElement('span');
+          t.textContent = TEXT.g09Reminder;
+          r.appendChild(t);
+        }
+        if (r.nextSibling !== panel) panel.parentNode.insertBefore(r, panel);
+      };
+      ctx.cleanup(removeReminder);
       // 回到首頁或電話被清空 → 重新啟用
       watchDom(ctx, () => {
         const p = phonePanel();
+        if (p && isPhonePanel(p)) placeReminder(p);
+        else removeReminder();
         if (!p) return;
         if (phoneFilled(p) === 0 && buf.length) buf.clear();
         if (phoneFilled(p) === 0 && !asking) asked = false;
@@ -753,7 +873,7 @@
       ctx.on(root, 'sat-pick-closed', () => {
         if (!waitingPick) return;
         waitingPick = false;
-        if (ctx.alive !== false && firstVisible(SEL.pinStep)) openChooser(false);
+        if (ctx.alive !== false && pinEl()) openChooser(false);
       });
       ctx.on(root, 'sat-pick-opened', () => {
         // 驗證方式先出現、勾選畫面後到：先收起來，勾選完再開
@@ -807,7 +927,7 @@
 
       // 驗證碼頁：標題補上「無須出示身分證件」、證件鈕改字、右下角加「無攜帶證件，取消取件」
       function decoratePinScreen() {
-        const pin = firstVisible(SEL.pinStep);
+        const pin = pinEl();
         if (!pin) return;
         pin.querySelectorAll('.sp-title-new').forEach((el) => {
           if (el.textContent.trim() === '請輸入取件驗證碼') el.textContent = TEXT.pinScreenTitle;
@@ -848,11 +968,11 @@
       }
 
       watchDom(ctx, () => {
-        const pinEl = firstVisible(SEL.pinStep);
-        if (pinEl && !pinVisible) {
+        const pinNow = pinEl();
+        if (pinNow && !pinVisible) {
           pinVisible = true;
           openChooser(false);
-        } else if (!pinEl && pinVisible) {
+        } else if (!pinNow && pinVisible) {
           pinVisible = false;
           removeReopen();
           removePinCancel();
@@ -879,20 +999,25 @@
 
   // ======================================================================
   // kiosk.cash：取號前確認現金／證件（KI4）
+  //   SPX Point 的步驟順序：包裹頁一出現就先問（黑色全螢幕、3 秒後才能按「足夠」），答完客人再自己按列印。
+  //   安全網照舊：沒確認過（或金額／證件需求變了）就按列印 → 攔下來先問；實體 Enter 一律再問一次（K3）。
   // ======================================================================
   const verifyDbg = { apolloShowId: null };
-  const cash = { bypassOnce: false, cooldownUntil: 0, swallowMouseUntil: 0, busy: false, lastPrintCtx: null, prints: 0 };
+  const cash = { bypassOnce: false, cooldownUntil: 0, swallowMouseUntil: 0, busy: false, lastPrintCtx: null, prints: 0, confirmed: null };
+  const HOLD_MS = 3000;
   root.SatRouter.register({
     id: 'kiosk.cash',
     match: (url) => isCollection(url.pathname),
     enabled: (s) => isOn(s, 'kioskCashConfirm'),
     api: [API.confirmPrint, API.printExisted, API.checkPhone, API.verifyPin],
     enter(ctx) {
+      ensureStyle();
       cash.bypassOnce = false;
       cash.cooldownUntil = 0;
       cash.swallowMouseUntil = 0;
       cash.busy = false;
       cash.lastPrintCtx = null;
+      cash.confirmed = null; // {sig, partial, plan}：這次包裹頁已確認過的內容
 
       const printButton = () => {
         const page = parcelPage();
@@ -904,6 +1029,10 @@
         return b ? b.parentElement : null;
       };
       const hasExistingTask = () => !!(parcelPage() && parcelPage().querySelector('.sp-parcel-card.disabled'));
+      const infoValues = () => {
+        const page = parcelPage();
+        return page ? Array.from(page.querySelectorAll('.sp-parcel-info .sp-info-value')) : [];
+      };
       function gather() {
         const page = parcelPage();
         const cards = page ? Array.from(page.querySelectorAll(SEL.cards)) : [];
@@ -912,8 +1041,37 @@
         const amtEl = page && page.querySelector(SEL.amount);
         const amount = amtEl ? L.parseAmount(amtEl.textContent) : null;
         const needId = L.needsIdConfirm({ rows: flow.rows, checked, verified: flow.verified, cardCount: cards.length });
-        return { amount, needId };
+        const vals = infoValues();
+        let count = vals[1] ? L.parseCount(vals[1].textContent) : null;
+        if (count == null && checked.length) count = checked.length;
+        return { amount, needId, count };
       }
+      const isConfirmed = (info) => !!(cash.confirmed && (cash.confirmed.partial || cash.confirmed.sig === L.confirmSig(info)));
+
+      // 包裹頁的兩個標籤改成 SPX Point 的字（離開時還原）
+      function relabel() {
+        const page = parcelPage();
+        if (!page) return;
+        const labels = page.querySelectorAll('.sp-parcel-info .sp-info-label');
+        [TEXT.infoAmountLabel, TEXT.infoCountLabel].forEach((t, i) => {
+          const el = labels[i];
+          if (!el || el.textContent === t) return;
+          if (el.dataset.satOrigLabel === undefined) el.dataset.satOrigLabel = el.textContent;
+          el.textContent = t;
+        });
+      }
+      function unlabel() {
+        doc.querySelectorAll('[data-sat-orig-label]').forEach((el) => {
+          el.textContent = el.dataset.satOrigLabel;
+          delete el.dataset.satOrigLabel;
+        });
+      }
+      doc.documentElement.classList.add('sat-kiosk-parcel-tweaks');
+      ctx.cleanup(() => {
+        doc.documentElement.classList.remove('sat-kiosk-parcel-tweaks');
+        unlabel();
+      });
+
       // K12：先重新查詢父層並確認 isConnected，再設旗標，在 try/finally 裡 dispatch
       function doPrint() {
         const parent = printParent();
@@ -927,75 +1085,110 @@
         cash.cooldownUntil = Date.now() + 3000;
         return true;
       }
-      function ask(q, info) {
+      function ask(q, info, plan) {
         const s = ctx.settings;
         const timeoutMs = Math.max(10, Math.min(35, Number(s.kioskConfirmTimeoutSec) || 20)) * 1000;
         const amt = info.amount != null ? String(Math.round(info.amount * 100) / 100) : '';
         let cfg;
         if (q === 'cash') {
-          cfg = {
-            title: TEXT.cashTitle,
-            body: TEXT.cashBody(amt),
-            options: [
-              { key: '1', label: TEXT.cashOk, value: 'ok', primary: true },
-              { key: '2', label: TEXT.cashNo, value: 'no' },
-              { key: '3', label: TEXT.cashPartial, value: 'partial' },
-            ],
-          };
-          say(ctx, TEXT.cashSay(amt), { key: 'kiosk-cash-q' });
+          const partialOk = L.partialAllowed(info.count);
+          const options = [
+            { key: '1', label: TEXT.cashOk, value: 'ok', primary: true, tone: 'blue', holdMs: HOLD_MS },
+            { key: '2', label: TEXT.cashNo, value: 'no', tone: 'red' },
+          ];
+          if (partialOk) options.push({ key: '3', label: TEXT.cashPartial, value: 'partial', tone: 'orange', holdMs: HOLD_MS });
+          cfg = { title: TEXT.cashTitle, body: TEXT.cashBody(amt, info.count), options };
+          say(ctx, TEXT.cashSay(amt, partialOk), { key: 'kiosk-cash-q' });
         } else if (q === 'id') {
           cfg = {
             title: TEXT.idTitle,
             body: '',
             options: [
-              { key: '1', label: TEXT.idOk, value: 'ok', primary: true },
-              { key: '2', label: TEXT.idNo, value: 'no' },
+              { key: '1', label: TEXT.idOk, value: 'ok', primary: true, tone: 'blue', holdMs: HOLD_MS },
+              { key: '2', label: TEXT.idNo, value: 'no', tone: 'red' },
             ],
           };
-          say(ctx, TEXT.idSay, { key: 'kiosk-id-q' });
+          say(ctx, TEXT.idSay(plan.includes('cash')), { key: 'kiosk-id-q' });
         } else {
           cfg = {
             title: TEXT.plainTitle,
             body: TEXT.plainBody,
             options: [
-              { key: '1', label: TEXT.plainOk, value: 'ok', primary: true },
-              { key: '2', label: TEXT.plainNo, value: 'no' },
+              { key: '1', label: TEXT.plainOk, value: 'ok', primary: true, tone: 'blue' },
+              { key: '2', label: TEXT.plainNo, value: 'no', tone: 'red' },
             ],
           };
           say(ctx, TEXT.plainSay, { key: 'kiosk-plain-q' });
         }
+        cfg.variant = 'dark';
         // 逾時＝取消取號（絕不在逾時時自動取號）
         cfg.timeoutMs = timeoutMs;
         cfg.timeoutValue = 'timeout';
         cfg.timeoutLabel = '取消';
         return openKioskModal(ctx, 'cash', cfg).result;
       }
-      async function runFlow(plan, info) {
+      // 「不足／未帶」：紅字提示，5 秒後回首頁（按 1／Enter 可以馬上回去）
+      function showNotEnough(q) {
+        say(ctx, q === 'id' ? TEXT.idNoSay : TEXT.cashNoSay, { key: 'kiosk-cash-no' });
+        return openKioskModal(ctx, 'cash', {
+          title: q === 'id' ? TEXT.idNoTitle : TEXT.cashNoTitle,
+          body: '',
+          variant: ['dark', 'alert', 'nobtn'],
+          options: [{ key: '1', label: TEXT.backHomeLabel, value: 'home', primary: true }],
+          timeoutMs: 5000,
+          timeoutValue: 'home',
+          timeoutLabel: TEXT.backHomeLabel,
+        }).result;
+      }
+      // 「非全領」：請列印後至櫃檯告知；「已了解」3 秒後才能按，10 秒後自動回包裹資訊
+      function showPartial() {
+        say(ctx, TEXT.cashPartialSay, { key: 'kiosk-cash-partial' });
+        return openKioskModal(ctx, 'cash', {
+          title: TEXT.partialLines[0],
+          body: [TEXT.partialLines[1], TEXT.partialThanks],
+          variant: ['dark', 'partial'],
+          options: [{ key: '1', label: TEXT.partialOk, value: 'ok', primary: true, tone: 'blue', holdMs: HOLD_MS }],
+          timeoutMs: 10000,
+          timeoutValue: 'ok',
+          timeoutLabel: TEXT.partialBackLabel,
+        }).result;
+      }
+      // mode：'arrival'（包裹頁一出現；答完不取號，讓客人自己按）| 'print'（客人按了列印被攔下；答完代按一次）
+      async function runFlow(plan, info, mode, printCtx) {
         cash.busy = true;
         const href = String(root.location.href);
+        const samePage = () => String(root.location.href) === href && step() === 'parcel';
         try {
           let partial = false;
           for (const q of plan) {
-            const ans = await ask(q, info);
+            const ans = await ask(q, info, plan);
             cash.cooldownUntil = Math.max(cash.cooldownUntil, Date.now() + 1500); // 做出選擇後 1.5 秒內不再接受取號
             if (ctx.alive === false || ans === 'aborted') return;
             if (ans === 'timeout') {
               // 逾時動作執行前，再確認一次頁面和步驟沒變（K10）
-              if (String(root.location.href) === href && step() === 'parcel') await goHome(ctx);
+              if (samePage()) await goHome(ctx);
               return;
             }
             if (ans === 'no') {
-              if (q === 'cash') say(ctx, TEXT.cashNoSay, { key: 'kiosk-cash-no' });
-              if (q === 'id') say(ctx, TEXT.idNoSay, { key: 'kiosk-id-no' });
-              if (q !== 'plain') await goHome(ctx);
+              if (q === 'plain') return;
+              const v = await showNotEnough(q);
+              if (ctx.alive !== false && v === 'home' && samePage()) await goHome(ctx);
               return;
             }
-            if (ans === 'partial') partial = true;
+            if (ans === 'partial') {
+              partial = true;
+              const v = await showPartial();
+              if (ctx.alive === false || v === 'aborted') return;
+            }
             if (ans !== 'ok' && ans !== 'partial') return;
           }
-          if (String(root.location.href) !== href || step() !== 'parcel') return;
-          cash.lastPrintCtx = { cash: plan.includes('cash'), id: plan.includes('id') };
-          if (doPrint() && partial) say(ctx, TEXT.cashPartialSay, { key: 'kiosk-cash-partial' });
+          if (!samePage()) return;
+          if (mode === 'arrival') {
+            cash.confirmed = { sig: L.confirmSig(info), partial, plan: plan.slice() };
+            return;
+          }
+          cash.lastPrintCtx = printCtx || { cash: plan.includes('cash'), id: plan.includes('id') };
+          doPrint();
         } finally {
           cash.busy = false;
         }
@@ -1003,10 +1196,58 @@
       cashRequest = (o) => {
         if (!ctx.alive || cash.busy || Date.now() < cash.cooldownUntil || step() !== 'parcel') return;
         const info = gather();
-        const plan = L.planQuestions({ amount: info.amount, needId: info.needId, fromEnter: !!(o && o.fromEnter) });
-        if (plan.length) runFlow(plan, info);
+        // 包裹頁一進來已確認過：實體 Enter 仍然要再按一次 1 才取號（K3）
+        const done = isConfirmed(info);
+        const plan = done ? ['plain'] : L.planQuestions({ amount: info.amount, needId: info.needId, fromEnter: !!(o && o.fromEnter) });
+        const printCtx = done ? { cash: cash.confirmed.plan.includes('cash'), id: cash.confirmed.plan.includes('id') } : null;
+        if (plan.length) runFlow(plan, info, 'print', printCtx);
       };
       ctx.cleanup(() => (cashRequest = null));
+
+      // 包裹頁一出現就先問（勾選畫面開著時等它關掉；已有任務＝重印，不問）
+      let parcelSeen = false;
+      let arrivalTimer = null;
+      let waitingPick = false;
+      const picking = () => doc.documentElement && doc.documentElement.dataset.satPicking === '1';
+      function arrival() {
+        arrivalTimer = null;
+        if (ctx.alive === false || step() !== 'parcel' || cash.busy || cash.confirmed) return;
+        if (picking()) {
+          waitingPick = true;
+          return;
+        }
+        if (root.SatUI && root.SatUI.isConfirmOpen()) return;
+        if (hasExistingTask()) return;
+        const info = gather();
+        if (info.amount == null) {
+          arrivalTimer = ctx.timeout(arrival, 300); // 金額還沒畫出來
+          return;
+        }
+        const plan = L.planQuestions({ amount: info.amount, needId: info.needId, fromEnter: false });
+        if (!plan.length) {
+          say(ctx, TEXT.parcelSayPlain, { key: 'kiosk-parcel-plain' });
+          return;
+        }
+        runFlow(plan, info, 'arrival');
+      }
+      ctx.on(root, 'sat-pick-closed', () => {
+        if (!waitingPick) return;
+        waitingPick = false;
+        if (!arrivalTimer) arrivalTimer = ctx.timeout(arrival, 400);
+      });
+      watchDom(ctx, () => {
+        const on = step() === 'parcel';
+        if (on) relabel();
+        if (on && !parcelSeen) {
+          parcelSeen = true;
+          cash.confirmed = null;
+          if (!arrivalTimer) arrivalTimer = ctx.timeout(arrival, 400);
+        } else if (!on && parcelSeen && step() !== 'printing') {
+          parcelSeen = false;
+          cash.confirmed = null;
+          waitingPick = false;
+        }
+      });
 
       const onPtr = (e) => {
         const parent = printParent();
@@ -1020,6 +1261,11 @@
           return; // 重印或按鈕停用：放行，不攔
         }
         const info = gather();
+        if (isConfirmed(info)) {
+          // 包裹頁一進來已經確認過，而且金額／證件需求沒變：照 SPX 原生流程直接送出
+          cash.lastPrintCtx = { cash: cash.confirmed.plan.includes('cash'), id: cash.confirmed.plan.includes('id') };
+          return;
+        }
         const plan = L.planQuestions({ amount: info.amount, needId: info.needId, fromEnter: false });
         if (!plan.length) {
           cash.lastPrintCtx = { cash: false, id: false };
@@ -1027,7 +1273,7 @@
         }
         swallow(e);
         if (e.type === 'touchend') cash.swallowMouseUntil = Date.now() + 600; // 觸控後瀏覽器補發的 mouseup 也吞掉
-        runFlow(plan, info);
+        runFlow(plan, info, 'print');
       };
       ctx.on(doc, 'mouseup', onPtr, true);
       ctx.on(doc, 'touchend', onPtr, true);
@@ -1249,7 +1495,7 @@
 
   root.SatRouter.register({
     id: 'kiosk.closing',
-    // 範圍由 kioskOverlayScope 決定：all＝所有 SPX 分頁（維持現狀）；橫幅只在報到機頁
+    // 範圍由 kioskOverlayScope 決定：all＝所有 SPX 分頁（維持現狀）；橫幅只在報到機首頁
     match: () => true,
     enabled: (s) => isOn(s, 'kioskClosingNotice'),
     enter(ctx) {
@@ -1303,8 +1549,9 @@
         const overrideUntil = Number(s.kioskOverrideUntil) || 0;
         const paused = overrideUntil > t;
         const range = H.rangeText(st.openTime, st.closeTime);
-        // 橫幅
-        if (onKiosk) {
+        // 橫幅：只在報到機首頁（跟 SPX Point 一樣掛在 check-in-homepage-landing 那頁）；
+        // 電話／驗證碼／包裹／列印步驟都不顯示，避免蓋住 SPX 底部的「包裹數」與「下一步：列印取件報到單」
+        if (isHome(p)) {
           const hoursText = '營業時間：' + range.replace('–', '~');
           if (paused) renderBanner('', hoursText + ' ' + TEXT.paused, 'paused');
           else if (!st.open) renderBanner('', hoursText, '');

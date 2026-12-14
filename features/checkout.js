@@ -16,10 +16,11 @@
  * 播報句（CO6）不是路由模組：content.js 呼叫 SatCheckout.buildCallScriptItem()。
  *
  * ── 對外 API（globalThis.SatCheckout）────────────────────────────
- * buildCallScriptItem({peek}?) → {text, key, owner:'checkout', lastThree, replacesLastThree} | null
+ * buildCallScriptItem({peek}?) → {text, key, owner:'checkout', lastThree, replacesLastThree, coversRecycle, coversIdSign} | null
  *     只在 SCAN_OLD／SCAN_NEW、featureTTSCallScriptEnabled 開著時有值；每個任務只回傳一次（peek:true 不記錄）。
  *     驗證狀態還是 unknown 時，前 2 秒回 null（下一輪再問）。replacesLastThree 為 true 時，content.js 不要再排單獨的「末三碼」。
- *     開著「請出示證件並簽名」（featureTTSIdSignEnabled＋featureTTSLocationEnabled）時，句子不再提證件，避免唸兩次。
+ *     句型照 SPX Point 多功能插件 1.3.8（L.callScriptInfo）。句子已經包含號碼單／證件簽名提醒時 coversRecycle／coversIdSign 為 true，
+ *     content.js 就不再單獨唸「號碼單請放入回收籃」「請出示證件並簽名」。
  * markCallScriptSpoken(key) / resetCallScript()
  * state() → 除錯用快照（不含個資）
  *
@@ -45,7 +46,14 @@
   const now = () => hooks.now();
   const isOn = (s, k) => !!(s && root.SatSettings && root.SatSettings.isOn(s, k));
   const Dom = () => root.SatDom;
-  const text = (el) => (el ? String(el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+  // 按鈕裡可能有我們加的倒數 span（.sat-btn-countdown）：比對按鈕文字時要扣掉，否則「下一步(20)」會認不出是 Next
+  const text = (el) => {
+    if (!el) return '';
+    let t = String(el.textContent || '');
+    const cd = el.querySelector ? el.querySelector('.sat-btn-countdown') : null;
+    if (cd) t = t.replace(cd.textContent, '');
+    return t.replace(/\s+/g, ' ').trim();
+  };
   const visible = (el) => {
     if (!el) return false;
     if (Dom()) return Dom().isVisible(el);
@@ -336,6 +344,7 @@
     const qid = callReq.get(evt.id);
     callReq.delete(evt.id);
     if (evt.retcode !== 0) {
+      if (queueUi.callInFlightUntil) setQueueStatus('再次嘗試自動叫號', false);
       queueUi.callInFlightUntil = 0; // 叫號失敗：解除封鎖，下一輪可以再判斷
       return;
     }
@@ -464,42 +473,146 @@
   // 避免 SPX 自己輪詢的 list 在跳頁前回來時（剛叫的人已是 InProcess）又叫到下一位
   const CALL_INFLIGHT_MS = 10000;
   const CALL_GRACE_MS = 3000;
-  const queueUi = { guard: null, holdUntil: 0, callInFlightUntil: 0, focusedKey: '', focusedAt: 0, dropoffWarned: '', enteredAt: 0 };
-  function showGuard(ctx, left) {
+  const queueUi = { guard: null, pill: null, holdUntil: 0, callInFlightUntil: 0, focusedKey: '', focusedAt: 0, dropoffWarned: '', enteredAt: 0, msg: '', msgOk: false, wasWindow: false };
+
+  // ---- 外觀照 SPX Point 多功能插件 1.3.8（auto_number_div／Auto_calling_prevent_accidental_pressing）----
+  // 狀態列：佇列分頁列右側（right 60px）的橘紅粗體字「自動叫號( 8s )」＋成功／失敗圓形圖示（圖示自己畫，不載入任何圖片）。
+  // 防誤按：叫號時間窗內，每一列的操作欄蓋一層半透明黑底、30px 橘紅粗體「自動叫號」，擋掉滑鼠點擊；點狀態列或按 Esc 停止。
+  const Q_ORANGE = '#ee4d2d';
+  const Q_GREEN = '#26aa99';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function statusIcon(ok) {
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'sat-queue-status__icon');
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '8');
+    c.setAttribute('cy', '8');
+    c.setAttribute('r', '7');
+    c.setAttribute('fill', ok ? Q_GREEN : Q_ORANGE);
+    svg.appendChild(c);
+    const mark = doc.createElementNS(SVG_NS, 'path');
+    mark.setAttribute('d', ok ? 'M4.6 8.3l2.3 2.3 4.5-4.6' : 'M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2');
+    mark.setAttribute('fill', 'none');
+    mark.setAttribute('stroke', '#fff');
+    mark.setAttribute('stroke-width', '1.6');
+    mark.setAttribute('stroke-linecap', 'round');
+    mark.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(mark);
+    return svg;
+  }
+  // 記下最後一則狀態（取消報到、去重等事件也會寫進來）；狀態列存在時馬上更新
+  function setQueueStatus(msg, ok) {
+    queueUi.msg = String(msg || '');
+    queueUi.msgOk = !!ok;
+    renderPill(queueUi.msg, queueUi.msgOk);
+  }
+  function placePill(p) {
+    const nav = Array.from(doc.querySelectorAll('.ssc-tabs-nav-scroll, .ssc-tabs-nav')).find(visible);
+    const w = p.offsetWidth || 120;
+    const h = p.offsetHeight || 24;
+    if (nav) {
+      const r = nav.getBoundingClientRect();
+      p.style.top = Math.round(r.top + (r.height - h) / 2) + 'px';
+      p.style.left = Math.round(Math.max(r.left, r.right - 60 - w)) + 'px';
+      return;
+    }
     const scope = doc.querySelector('.content-container');
-    let g = queueUi.guard;
-    if (!g || !g.isConnected) {
-      g = ctx.el(doc.createElement('div'));
-      g.id = 'sat-queue-guard';
-      g.className = 'sat-queue-guard';
-      g.style.cssText = 'position:fixed;z-index:9000;background:rgba(255,255,255,.55);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font:20px/1.4 "Microsoft JhengHei","PingFang TC",sans-serif;color:#b45309;cursor:not-allowed;';
-      const msg = doc.createElement('div');
-      msg.className = 'sat-queue-guard__text';
-      const stop = doc.createElement('button');
-      stop.type = 'button';
-      stop.className = 'sat-btn sat-queue-guard__stop';
-      stop.textContent = '停止（Esc）';
-      stop.addEventListener('click', (e) => {
+    const r = scope ? scope.getBoundingClientRect() : { top: 0, right: root.innerWidth || 800 };
+    p.style.top = Math.round(r.top + 8) + 'px';
+    p.style.left = Math.round(r.right - 60 - w) + 'px';
+  }
+  function renderPill(label, ok) {
+    const p = queueUi.pill;
+    if (!p || !p.isConnected) return;
+    const t = p.querySelector('.sat-queue-status__text');
+    if (t.textContent !== label) t.textContent = label;
+    if (p.dataset.ok !== String(!!ok)) {
+      p.dataset.ok = String(!!ok);
+      const old = p.querySelector('.sat-queue-status__icon');
+      if (old) old.remove();
+      p.appendChild(statusIcon(!!ok));
+    }
+    placePill(p);
+  }
+  function ensurePill(ctx) {
+    let p = queueUi.pill;
+    if (!p || !p.isConnected) {
+      p = doc.createElement('div');
+      p.id = 'sat-queue-status';
+      p.className = 'sat-queue-status';
+      p.setAttribute('role', 'status');
+      p.title = '叫號時間窗內，點一下或按 Esc 停止自動叫號';
+      p.style.cssText = 'position:fixed;z-index:9001;display:flex;align-items:center;gap:5px;color:' + Q_ORANGE + ';font:bold 16px/24px "Microsoft JhengHei","PingFang TC",sans-serif;white-space:nowrap;user-select:none;';
+      const t = doc.createElement('span');
+      t.className = 'sat-queue-status__text';
+      p.appendChild(t);
+      p.addEventListener('click', (e) => {
+        if (!queueUi.guard || !queueUi.guard.isConnected) return;
+        e.preventDefault();
         e.stopPropagation();
         stopWindow(ctx, '已停止自動叫號');
       });
-      g.appendChild(msg);
-      g.appendChild(stop);
-      // 遮罩攔下所有指標事件，避免店員在自動叫號的瞬間誤按
-      ['pointerdown', 'mousedown', 'click'].forEach((t) =>
-        g.addEventListener(t, (e) => {
-          if (e.target !== stop) {
-            e.preventDefault();
-            e.stopPropagation();
-          }
-        })
-      );
+      (doc.body || doc.documentElement).appendChild(p);
+      queueUi.pill = p;
+    }
+    return p;
+  }
+  function removePill() {
+    if (queueUi.pill) queueUi.pill.remove();
+    queueUi.pill = null;
+  }
+  // 每一列操作欄（有 Start Outbound／Start Drop-off 鈕的那一格）
+  function actionCells() {
+    const t = queueTable();
+    const cells = [];
+    t.main.forEach((row, i) => {
+      let b = pickButton(row, 'start');
+      for (const g of t.fixed) {
+        if (b) break;
+        if (g[i]) b = pickButton(g[i], 'start');
+      }
+      if (b) cells.push(b.closest('td, [class*="table-cell"]') || b);
+    });
+    return cells;
+  }
+  function showGuard(ctx, left) {
+    let g = queueUi.guard;
+    if (!g || !g.isConnected) {
+      g = doc.createElement('div');
+      g.id = 'sat-queue-guard';
+      g.className = 'sat-queue-guard';
+      g.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:9000;pointer-events:none;';
       (doc.body || doc.documentElement).appendChild(g);
       queueUi.guard = g;
     }
-    const r = scope ? scope.getBoundingClientRect() : { left: 0, top: 0, width: root.innerWidth || 800, height: root.innerHeight || 600 };
-    Object.assign(g.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(200, r.width) + 'px', height: Math.max(120, r.height) + 'px' });
-    g.firstChild.textContent = left === null ? '叫號中…' : '自動叫號中…（' + left + ' 秒）';
+    const cells = actionCells();
+    while (g.children.length > cells.length) g.lastChild.remove();
+    while (g.children.length < cells.length) {
+      const blk = doc.createElement('div');
+      blk.className = 'sat-queue-block';
+      blk.textContent = '自動叫號';
+      blk.title = '點上方「自動叫號」或按 Esc 停止';
+      blk.style.cssText = 'position:fixed;pointer-events:auto;cursor:not-allowed;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;color:' + Q_ORANGE + ';font:bold 30px/1 "Microsoft JhengHei","PingFang TC",sans-serif;';
+      // 擋下所有指標事件，避免店員在自動叫號的瞬間誤按
+      ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'].forEach((type) =>
+        blk.addEventListener(type, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        })
+      );
+      g.appendChild(blk);
+    }
+    cells.forEach((c, i) => {
+      const r = c.getBoundingClientRect();
+      Object.assign(g.children[i].style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    });
+    ensurePill(ctx);
+    if (left === null) renderPill(queueUi.msg || '抓到叫號資料', true);
+    else renderPill('自動叫號( ' + left + 's )', true);
   }
   function hideGuard(force) {
     if (!force && now() < queueUi.holdUntil) return;
@@ -510,7 +623,9 @@
     const win = L.clampWindow(ctx.settings && ctx.settings.queueingWindowSec);
     Q.update((s) => L.pause(s, now(), win * 1000, 'user'));
     queueUi.holdUntil = 0;
+    queueUi.wasWindow = false;
     hideGuard(true);
+    setQueueStatus('停止自動叫號', false);
     if (msg) toast(msg);
   }
   function queueBlocked() {
@@ -524,8 +639,13 @@
     const t = now();
     const s = ctx.settings;
     const afterOnly = isOn(s, 'featureQueueingAfterCheckoutOnly');
+    ensurePill(ctx);
     let st = Q.get();
-    if (Cancel.get()) return hideGuard(true); // 取消報到進行中：完全不叫號
+    if (Cancel.get()) {
+      // 取消報到進行中：完全不叫號
+      renderPill('取消報到資料中', false);
+      return hideGuard(true);
+    }
     let phase = L.queuePhase(st, t, { afterCheckoutOnly: afterOnly });
     if (phase === 'ARMED') {
       // SPX 收到 complete 的回應後會先換頁，觀察橋接的完成事件可能晚一步才到：人已經在佇列頁，就從現在開時間窗
@@ -533,12 +653,29 @@
       Q.set(st);
       phase = L.queuePhase(st, t, { afterCheckoutOnly: afterOnly });
     }
-    if (phase === 'PAUSED') return hideGuard(true);
+    const idle = (fallback) => {
+      // 不在時間窗：顯示最後一則狀態（例如「停止叫號」「叫號資訊重複」），沒有就顯示「自動叫號」＋失敗圖示
+      if (t >= queueUi.holdUntil) renderPill(queueUi.msg || fallback, queueUi.msg ? queueUi.msgOk : false);
+    };
+    if (phase === 'PAUSED') {
+      queueUi.wasWindow = false;
+      hideGuard(true);
+      return idle('停止自動叫號');
+    }
     if (phase !== 'WINDOW' && phase !== 'ALWAYS') {
       if (st.windowEndsAt) Q.set(L.endWindow(st));
-      return hideGuard(false);
+      if (queueUi.wasWindow && t >= queueUi.holdUntil) setQueueStatus('停止叫號', false); // 時間窗結束都沒有新客人
+      queueUi.wasWindow = false;
+      hideGuard(false);
+      return idle('自動叫號');
     }
-    if (phase === 'WINDOW') showGuard(ctx, L.windowLeftSec(st, t));
+    if (phase === 'WINDOW') {
+      queueUi.wasWindow = true;
+      queueUi.msg = '';
+      showGuard(ctx, L.windowLeftSec(st, t));
+    } else if (t >= queueUi.holdUntil) {
+      renderPill(queueUi.msg || '自動叫號', queueUi.msg ? queueUi.msgOk : true); // ALWAYS：一直開著
+    }
     if (t < queueUi.callInFlightUntil) return; // 剛自動叫過號，等 SPX 跳頁
     const ql = store.queueList;
     if (!ql) return;
@@ -551,6 +688,13 @@
         Q.set(Object.assign(st, { dupWarnedAt: t }));
         toast('叫號資訊重複（' + pick.row.queue_num + ' 號）', 'error');
       }
+      if (phase === 'WINDOW') {
+        // 跟 SPX Point 插件一樣：名字／報到號／末三碼重複就停止這次自動叫號
+        Q.set(L.endWindow(Q.get()));
+        queueUi.wasWindow = false;
+        hideGuard(true);
+      }
+      setQueueStatus('叫號資訊重複', false);
       return;
     }
     const btn = findQueueButton(pick.row.queue_num, 'start');
@@ -565,6 +709,8 @@
         toast('下一位是寄件，請手動按 Start Drop-off');
       }
       if (phase === 'WINDOW') Q.set(L.endWindow(st));
+      queueUi.wasWindow = false;
+      setQueueStatus('寄件請手動叫號', false);
       return hideGuard(true);
     }
     // call
@@ -572,6 +718,9 @@
       Q.set(Object.assign(L.endWindow(st), { lastCalled: { queue_num: pick.row.queue_num, name_hash: pick.row.name_hash || '', phone_last3: pick.row.phone_last3 || '', at: t } }));
       queueUi.holdUntil = t + 1500; // 點下去之後再擋 1.5 秒，等 SPX 跳頁
       queueUi.callInFlightUntil = t + CALL_INFLIGHT_MS;
+      queueUi.wasWindow = false;
+      queueUi.msg = '抓到叫號資料';
+      queueUi.msgOk = true;
       showGuard(ctx, null);
       ctx.timeout(() => hideGuard(true), 1600);
       btn.click();
@@ -582,7 +731,9 @@
       queueUi.focusedKey = k;
       queueUi.focusedAt = t;
       if (phase === 'WINDOW') Q.set(L.endWindow(st));
+      queueUi.wasWindow = false;
       hideGuard(true);
+      setQueueStatus('抓到叫號資料', true);
       if (Dom()) Dom().focus(btn);
       else btn.focus();
       if (root.SatUI) root.SatUI.focusRing(btn, 3000);
@@ -600,6 +751,9 @@
       queueUi.holdUntil = 0;
       queueUi.callInFlightUntil = 0;
       queueUi.enteredAt = now();
+      queueUi.wasWindow = false;
+      if (!Cancel.get()) queueUi.msg = ''; // 取消報到流程的狀態留著，讓狀態列接著顯示
+      ensurePill(ctx);
       ctx.interval(() => queueTick(ctx), 500);
       ctx.cleanup(on('queue-list', () => queueTick(ctx)));
       ctx.on(
@@ -622,6 +776,7 @@
       queueUi.holdUntil = 0;
       queueUi.callInFlightUntil = 0;
       hideGuard(true);
+      removePill();
     },
   });
 
@@ -630,6 +785,7 @@
   // =====================================================================
   let navMonitor = null;
   function failCancel(msg) {
+    if (Cancel.get()) setQueueStatus('未找到，停止自動叫號', false);
     Cancel.clear();
     Q.update((s) => L.unpause(s));
     if (navMonitor) {
@@ -729,7 +885,13 @@
     },
   });
   function syncCancelBtn() {
-    if (cancelContext()) barButton('sat-cancel-checkin', '取消報到', startCancel, 20);
+    if (cancelContext()) {
+      const b = barButton('sat-cancel-checkin', '取消報到', startCancel, 20);
+      b.title = '將此訂單取消並刪除報到資料';
+      b.style.background = '#d82323'; // 跟 SPX Point 插件的取消報到鈕同色
+      b.style.color = '#fff';
+      b.style.borderColor = '#d82323';
+    }
     else removeBarButton('sat-cancel-checkin');
   }
 
@@ -791,6 +953,7 @@
           Cancel.clear();
           toast('已取消 ' + (c.queue_num || '') + ' 號報到', 'success');
           const recall = isOn(ctx.settings, 'queueingRecallAfterCancel') && isOn(ctx.settings, 'featureQueueingEnabled');
+          setQueueStatus(recall ? '恢復自動叫號' : '停止自動叫號', recall);
           Q.update((s) => (recall ? L.openWindow(L.unpause(s), now(), ctx.settings.queueingWindowSec) : L.endWindow(L.unpause(s))));
         })
       );
@@ -816,17 +979,19 @@
     const el = modal.querySelector('.total-collection-content');
     return el ? L.parseAmount(text(el)) : null;
   }
-  function badge(id, anchor, label) {
+  // 倒數直接顯示在 SPX 按鈕裡（照 SPX Point 插件的「下一步(20)」「完成(20)」），只是在按鈕尾端加一個 span，
+  // 不改 SPX 自己的文字節點；Vue 重繪把它洗掉時，下一次呼叫會再補回去。
+  function badge(id, btn, label) {
     let b = doc.getElementById(id);
     if (!b) {
       b = doc.createElement('span');
       b.id = id;
-      b.className = 'sat-countdown';
-      b.style.cssText = 'display:inline-block;margin-left:10px;padding:2px 8px;border-radius:10px;background:#fef3c7;color:#92400e;font:14px/1.6 sans-serif;vertical-align:middle;';
-      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(b, anchor.nextSibling);
-      else (doc.body || doc.documentElement).appendChild(b);
+      b.className = 'sat-btn-countdown';
+      b.style.cssText = 'display:inline;margin-left:2px;font:inherit;color:inherit;pointer-events:none;';
     }
-    b.textContent = label;
+    if (btn && b.parentNode !== btn) btn.appendChild(b);
+    else if (!btn && !b.parentNode) (doc.body || doc.documentElement).appendChild(b);
+    if (b.textContent !== label) b.textContent = label;
     return b;
   }
   R.register({
@@ -841,10 +1006,13 @@
         if (!st.cd) return;
         clearInterval(st.cd.timer);
         if (st.cd.badge) st.cd.badge.remove();
+        if (st.cd.setTitle && st.cd.btn) st.cd.btn.removeAttribute('title');
         if (markActed) st.acted = st.cd.key; // 店員按鍵取消後，同一個狀態不再自動開始
         st.cd = null;
       }
       function cancelPayCd() {
+        const idle = doc.getElementById('sat-pay-countdown');
+        if (idle) idle.remove(); // 也收掉「還沒收夠」時的固定秒數
         if (!st.pay.cd) return;
         clearInterval(st.pay.cd.timer);
         if (st.pay.cd.badge) st.pay.cd.badge.remove();
@@ -889,14 +1057,18 @@
         }
         const total = modalTotal(modal);
         if (st.pay.cd) return;
-        if (!L.cashReady({ cash: input.value, total, sinceInputMs: now() - st.pay.lastInputAt })) return;
+        if (!L.cashReady({ cash: input.value, total, sinceInputMs: now() - st.pay.lastInputAt })) {
+          // 還沒收夠：跟 SPX Point 插件一樣在「完成」後面先顯示固定秒數，讓店員知道收夠錢後會自動完成
+          badge('sat-pay-countdown', done, '(' + secs() + ')');
+          return;
+        }
         let left = secs();
-        const cd = { left, badge: ctx.el(badge('sat-pay-countdown', done, left + ' 秒後自動完成')) };
+        const cd = { left, badge: badge('sat-pay-countdown', done, '(' + left + ')') };
         cd.timer = setInterval(() => {
           if (!ctx.alive || st.pay.cd !== cd) return clearInterval(cd.timer);
           cd.left--;
           if (cd.left > 0) {
-            cd.badge.textContent = cd.left + ' 秒後自動完成';
+            cd.badge = badge('sat-pay-countdown', done.isConnected ? done : null, '(' + cd.left + ')');
             return;
           }
           cancelPayCd();
@@ -938,13 +1110,17 @@
           if (root.SatUI) root.SatUI.focusRing(snap.btn, 2000);
           if (action === 'focus-verify') toast('請核對證件');
         } else if (action === 'countdown') {
-          const cd = { key: snap.key, left: secs() };
-          cd.badge = ctx.el(badge('sat-countdown', snap.btn, cd.left + ' 秒後自動下一步（Esc 取消）'));
+          const cd = { key: snap.key, left: secs(), btn: snap.btn };
+          cd.badge = badge('sat-countdown', snap.btn, '(' + cd.left + ')'); // leave 時由 cleanup → cancelCd 移除
+          if (!snap.btn.title) {
+            snap.btn.title = '倒數結束自動下一步；按任意鍵或點一下取消';
+            cd.setTitle = true;
+          }
           cd.timer = setInterval(() => {
             if (!ctx.alive || st.cd !== cd) return clearInterval(cd.timer);
             cd.left--;
             if (cd.left > 0) {
-              cd.badge.textContent = cd.left + ' 秒後自動下一步（Esc 取消）';
+              cd.badge = badge('sat-countdown', cd.btn.isConnected ? cd.btn : null, '(' + cd.left + ')');
               return;
             }
             cancelCd(false);
@@ -1055,7 +1231,8 @@
     enter(ctx) {
       const syncBtn = () => {
         if (!clearAllAllowed()) return removeBarButton('sat-clear-all');
-        const b = barButton('sat-clear-all', '清除全部', () => clearAll(ctx), 10);
+        const b = barButton('sat-clear-all', '清除全部包裹', () => clearAll(ctx), 10);
+        b.title = '快速清除全部過刷的包裹（Numpad -）';
         b.disabled = OldPage.outRows().length === 0 || clearing;
       };
       syncBtn();
@@ -1127,19 +1304,44 @@
 
   // =====================================================================
   // checkout.largeFont：結帳畫面放大＋電話只顯示末三碼（CO7）
+  // 字級、顏色照 SPX Point 多功能插件 1.3.8 的 Checkout_CSS_style／counter_CSS_style：
+  //   取件人姓名 30px、標題（報到號碼／任務編號）24px 粗體、包裹表格櫃位／數量 22px 粗體、
+  //   收款視窗總金額 46px（上方說明 16px）、實收輸入框高 50px 字 30px、找零 36px 紅字 #ef3838。
+  //   姓名／電話／收銀驗證排成一整列（他們是把節點搬到下一列；我們只用 CSS 排，不搬 SPX 的節點）。
+  //   「門市人員收銀」那一格隱藏；電話那一格的標籤換成「電話後三碼:」、內容只顯示末三碼。
   // =====================================================================
   const LARGE_CSS = [
-    'html.sat-co-large .top-left .info .info-item .content{font-size:32px!important;font-weight:700!important;line-height:1.3!important}',
-    'html.sat-co-large .payment-info .content{font-size:40px!important;font-weight:700!important;line-height:1.2!important}',
-    'html.sat-co-large .total-collection-content{font-size:48px!important;font-weight:700!important;line-height:1.2!important}',
-    'html.sat-co-large .ssc-dialog input{font-size:28px!important;height:48px!important}',
-    'html.sat-co-large .sat-co-change,html.sat-co-large .sat-co-change *{font-size:36px!important;color:#d0011b!important;font-weight:700!important}',
-    'html.sat-co-large [class*="index_paymentInfoValue"]{font-size:40px!important;font-weight:700!important}',
-    'html.sat-co-large [class*="index_proForm"] [class*="form-item-control"]{font-size:28px!important}',
-    // 原本的遮罩電話只做視覺隱藏（不刪），checkout-reader 還要讀它
-    'html.sat-co-large .sensitive-component,html.sat-co-large [class*="index_sensitiveContainer"]{position:absolute!important;opacity:0!important;pointer-events:none!important}',
-    'html.sat-co-large .sat-last3{font-size:32px;font-weight:700;color:#d0011b;margin-left:4px}',
+    'html.sat-co-large .info-item--big-size{font-size:30px!important}',
+    'html.sat-co-large .ssc-form-title-level-1{font-size:24px!important;font-weight:bold!important;position:relative}',
+    'html.sat-co-large .top-middle{flex:1 1 100%!important;display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;justify-content:space-around!important;align-items:center!important}',
+    'html.sat-co-large table>tbody>tr>td:nth-child(4)>div>span,html.sat-co-large table>tbody>tr>td:nth-child(5)>div>div{font-size:22px!important;line-height:30px!important;font-weight:bold!important}',
+    'html.sat-co-large .ssc-table-row>td:nth-child(3)>div>.td-content{font-size:22px!important;line-height:30px!important;font-weight:bold!important}',
+    'html.sat-co-large table>colgroup>col:nth-child(2){width:140px!important}',
+    'html.sat-co-large table>colgroup>col:nth-child(3){width:200px!important}',
+    'html.sat-co-large table>colgroup>col:nth-child(4){width:80px!important}',
+    'html.sat-co-large table>tbody>tr>td:nth-child(2)>div>div>div{flex-direction:column!important}',
+    'html.sat-co-large .ssc-tag-theme-promotion{margin-left:0!important;margin-top:4px!important}',
+    'html.sat-co-large .ssc-dialog-wrapper{z-index:999999999!important}',
+    // 收款視窗
+    'html.sat-co-large .total-collection-content{font-size:46px!important}',
+    'html.sat-co-large .total-collection-label{font-size:16px!important}',
+    'html.sat-co-large .ssc-dialog .ssc-form-item-required.label-top>.ssc-form-item-content>.ssc-input{height:50px!important;display:flex!important;align-items:center!important}',
+    'html.sat-co-large .ssc-dialog .ssc-form-item-required.label-top>.ssc-form-item-content>.ssc-input>input{font-size:30px!important}',
+    'html.sat-co-large .sat-co-change .ssc-input,html.sat-co-large .sat-co-change [class*="input-wrapper"]{height:auto!important;min-height:50px!important;display:flex!important;align-items:center!important}',
+    'html.sat-co-large .sat-co-change input{height:auto!important;line-height:1.3!important}',
+    'html.sat-co-large .sat-co-change label,html.sat-co-large .sat-co-change [class*="form-item-label"]{padding:0 0 15px 0!important}',
+    'html.sat-co-large .sat-co-change [class*="form-item-content"],html.sat-co-large .sat-co-change [class*="form-item-content"] *,html.sat-co-large .sat-co-change input{font-size:36px!important;color:#ef3838!important;-webkit-text-fill-color:#ef3838!important}',
+    // 新版 React 刷件頁（他們沒有支援；用同一套字級）
+    'html.sat-co-large [class*="index_paymentInfoValue"]{font-size:30px!important;font-weight:bold!important}',
+    'html.sat-co-large [class*="index_proForm"] [class*="form-item-control"]{font-size:22px!important}',
+    // 「門市人員收銀」隱藏；原本的遮罩電話只做視覺隱藏（不刪），checkout-reader 還要讀它
+    'html.sat-co-large .sat-co-hide{display:none!important}',
+    'html.sat-co-large .sat-co-phone .label:not(.sat-co-phone-label){display:none!important}',
+    'html.sat-co-large .sensitive-component,html.sat-co-large [class*="index_sensitiveContainer"]{position:absolute!important;opacity:0!important;pointer-events:none!important;width:1px!important;overflow:hidden!important}',
+    'html.sat-co-large .sat-last3{font-size:30px;font-weight:bold;letter-spacing:2px}',
   ].join('\n');
+  // 找出某個節點所在的 SPX 資訊格（.info-item／.info）
+  const infoItemOf = (el) => (el && el.closest ? el.closest('.info-item') || el.closest('.info') : null);
   R.register({
     id: 'checkout.largeFont',
     match: (url) => isScan(L.routeId(url.pathname).route),
@@ -1148,17 +1350,31 @@
       ctx.el(injectStyle('sat-co-large-css', LARGE_CSS));
       doc.documentElement.classList.add('sat-co-large');
       const apply = () => {
+        // 「門市人員收銀」那一格（只在 .top 區塊裡找，不碰表格）
+        doc.querySelectorAll('.top-container .info, .top-middle .info, .top-left .info').forEach((el) => {
+          if (!el.classList.contains('sat-co-hide') && /門市人員收銀/.test(text(el)) && !el.querySelector('[class*="id-verification"], input, button')) el.classList.add('sat-co-hide');
+        });
         doc.querySelectorAll('.sensitive-component, [class*="index_sensitiveContainer"]').forEach((el) => {
           const d = text(el).replace(/\D/g, '');
           if (d.length < 3) return;
-          const want = '電話後三碼：' + d.slice(-3);
+          const item = infoItemOf(el);
+          const label = item ? item.querySelector('.label:not(.sat-co-phone-label)') : null;
           let span = el.nextElementSibling;
           if (!span || !span.classList.contains('sat-last3')) {
             span = doc.createElement('span');
             span.className = 'sat-last3';
             el.parentNode.insertBefore(span, el.nextSibling);
           }
+          // 有 SPX 的標籤：標籤換成「電話後三碼:」、內容只放末三碼；沒有標籤（新版）：內容寫成「電話後三碼：123」
+          const want = label ? d.slice(-3) : '電話後三碼：' + d.slice(-3);
           if (span.textContent !== want) span.textContent = want;
+          if (label && !item.classList.contains('sat-co-phone')) {
+            item.classList.add('sat-co-phone');
+            const mine = doc.createElement('span');
+            mine.className = label.className + ' sat-co-phone-label';
+            mine.textContent = '電話後三碼:';
+            label.parentNode.insertBefore(mine, label);
+          }
         });
         const pm = paymentModal();
         const rd = reader();
@@ -1171,8 +1387,10 @@
       ctx.onDom(apply);
       ctx.cleanup(() => {
         doc.documentElement.classList.remove('sat-co-large');
-        doc.querySelectorAll('.sat-last3').forEach((n) => n.remove());
+        doc.querySelectorAll('.sat-last3, .sat-co-phone-label').forEach((n) => n.remove());
         doc.querySelectorAll('.sat-co-change').forEach((n) => n.classList.remove('sat-co-change'));
+        doc.querySelectorAll('.sat-co-hide').forEach((n) => n.classList.remove('sat-co-hide'));
+        doc.querySelectorAll('.sat-co-phone').forEach((n) => n.classList.remove('sat-co-phone'));
       });
     },
   });
@@ -1185,7 +1403,18 @@
     match: (url) => L.routeId(url.pathname).route === 'QUEUE',
     enabled: (s) => isOn(s, 'featureQueueLast3'),
     enter(ctx) {
-      ctx.el(injectStyle('sat-q-last3-css', '.sat-q-last3{display:inline-block;font-size:26px;font-weight:700;color:#d0011b;margin-right:6px;line-height:1.2}\n.sat-q-num{font-size:22px!important;font-weight:700!important}'));
+      // 照 SPX Point 插件 queueing_task_style／task_CSS_style：末三碼 26px 粗體取代遮罩電話；表頭 21px、內容 15px 粗體（行高 30px）
+      ctx.el(
+        injectStyle(
+          'sat-q-last3-css',
+          [
+            '.sat-q-last3{display:inline-block;font-size:26px;font-weight:bold;line-height:30px;letter-spacing:1px}',
+            '.sat-q-phone>:not(.sat-q-last3){display:none!important}',
+            '.content-container .ssc-table-header-column-container{font-size:21px!important;font-weight:bold!important}',
+            '.content-container .td-content-ellipsis{font-size:15px!important;line-height:30px!important;font-weight:bold!important}',
+          ].join('\n')
+        )
+      );
       const apply = () => {
         const ql = store.queueList;
         if (!ql || ql.tab !== '1') return;
@@ -1199,9 +1428,17 @@
           const cells = cellsOf(row);
           if (!cells.length) return;
           const hit = ql.list.find((r) => sameNum(r.queue_num, text(cells[0])));
-          if (!cells[0].classList.contains('sat-q-num')) cells[0].classList.add('sat-q-num');
-          if (!hit || !hit.phone_last3 || idx < 0 || !cells[idx]) return;
+          if (!hit || !hit.phone_last3 || idx < 0 || !cells[idx]) {
+            // 這一列對不到資料（列表重排）：拿掉舊的末三碼、讓 SPX 原本的電話顯示回來
+            const stale = idx >= 0 && cells[idx] ? cells[idx] : null;
+            if (stale && stale.classList.contains('sat-q-phone')) {
+              stale.classList.remove('sat-q-phone');
+              stale.querySelectorAll('.sat-q-last3').forEach((n) => n.remove());
+            }
+            return;
+          }
           const cell = cells[idx];
+          if (!cell.classList.contains('sat-q-phone')) cell.classList.add('sat-q-phone');
           let span = cell.querySelector('.sat-q-last3');
           if (!span) {
             span = doc.createElement('span');
@@ -1216,7 +1453,7 @@
       ctx.cleanup(on('queue-list', apply));
       ctx.cleanup(() => {
         doc.querySelectorAll('.sat-q-last3').forEach((n) => n.remove());
-        doc.querySelectorAll('.sat-q-num').forEach((n) => n.classList.remove('sat-q-num'));
+        doc.querySelectorAll('.sat-q-phone').forEach((n) => n.classList.remove('sat-q-phone'));
       });
     },
   });
@@ -1325,10 +1562,10 @@
     api: [P.ORDER_LIST],
     enter(ctx) {
       const sync = () => {
-        const b = barButton('sat-package-age-btn', '包裹日期', () => openPA(ctx), 30);
+        const b = barButton('sat-package-age-btn', '查詢包裹日期', () => openPA(ctx), 30);
         const has = !!currentTaskId();
         b.disabled = !has;
-        b.title = has ? '' : '請先刷第一件';
+        b.title = has ? '查詢列表中包裹的到店日期及取件期限' : '請先刷第一件';
       };
       sync();
       ctx.interval(sync, 1000);
@@ -1421,11 +1658,38 @@
     const queueNum = store.task.queuingNum || (rd.readQueueNumber ? rd.readQueueNumber(doc) : '');
     const last3 = ((rd.readLastThree ? rd.readLastThree(doc) : rd.read(doc).lastThree) || [])[0] || '';
     const total = rd.readScanTotal ? rd.readScanTotal(doc) : null;
-    const omitIdHint = s.featureTTSIdSignEnabled !== false && !!s.featureTTSLocationEnabled;
-    const t = L.buildCallScript({ queueNum, lastThree: last3, status, total, omitIdHint });
-    if (!t) return null;
+    const info = L.callScriptInfo({
+      queueNum,
+      lastThree: last3,
+      status,
+      total,
+      pendingCod: pendingHasCod(),
+      withSlip: s.featureTTSRecycleSlipEnabled !== false,
+      withSign: s.featureTTSIdSignEnabled !== false,
+    });
+    if (!info.text) return null;
     if (!(opts && opts.peek)) callState.spoken.add(key);
-    return { text: t, key, owner: 'checkout', lastThree: last3, replacesLastThree: !!last3 };
+    return { text: info.text, key, owner: 'checkout', lastThree: last3, replacesLastThree: !!last3, coversRecycle: info.coversRecycle, coversIdSign: info.coversIdSign };
+  }
+  // 待取包裹（舊版 .bottom-left）裡有沒有代收金額：用表頭找「金額／代收／COD」欄，任一列 > 0 → true；
+  // 全部是「-」或 0 → false；找不到表格或欄位 → null（交給 total 判斷）
+  function pendingHasCod() {
+    if (route().route !== 'SCAN_OLD') return null;
+    const box = doc.querySelector('.bottom-left');
+    if (!box) return null;
+    const head = Array.from(box.querySelectorAll('th, [class*="header-cell"], thead td')).filter((h) => !inFixed(h, box));
+    const idx = head.findIndex((h) => /金額|代收|COD|Amount/i.test(text(h)));
+    if (idx < 0) return null;
+    const rows = OldPage.rows('.bottom-left') || [];
+    if (!rows.length) return null;
+    let any = false;
+    for (const r of rows) {
+      const c = cellsOf(r)[idx];
+      if (!c) return null;
+      const n = L.parseAmount(text(c));
+      if (n !== null && n > 0) any = true;
+    }
+    return any;
   }
 
   root.SatCheckout = Object.freeze({

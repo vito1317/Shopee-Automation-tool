@@ -125,7 +125,21 @@ chrome.runtime.onInstalled.addListener((details) => {
     }
 
     scheduleKioskAlarms();
+    // 安裝或更新後，舊分頁裡的內容腳本已經失效：自動重新載入所有 SPX 分頁，不用店員手動按 F5
+    if (details.reason === 'install' || details.reason === 'update') reloadSpxTabs();
 });
+
+function reloadSpxTabs() {
+    chrome.tabs.query({ url: SPX_TAB_PATTERNS }).then(tabs => {
+        (tabs || []).forEach((tab, i) => {
+            // 錯開一點，避免多個分頁同時重新整理
+            setTimeout(() => { chrome.tabs.reload(tab.id).catch(() => {}); }, 300 + i * 400);
+        });
+    }).catch(() => {});
+}
+
+// 商店有新版時立刻套用（不等 Chrome 閒置）；套用後 onInstalled 會重新載入 SPX 分頁
+if (chrome.runtime.onUpdateAvailable) chrome.runtime.onUpdateAvailable.addListener(() => { chrome.runtime.reload(); });
 
 if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { scheduleKioskAlarms(); });
 

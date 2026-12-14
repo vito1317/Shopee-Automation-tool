@@ -26,7 +26,10 @@
  *   ignoreDropoffComplete(state, now) → boolean
  *   windowLeftSec(state, now) → int
  * decide(status, total, mode) → 'click'|'countdown'|'focus'|'focus-verify'|'none'
- * buildCallScript({queueNum, lastThree, status, total, omitIdHint}) → string（沒有號碼也沒有末三碼 → ''）
+ * buildCallScript({queueNum, lastThree, status, total, pendingCod, withSlip=true, withSign=true}) → string（沒有號碼也沒有末三碼 → ''）
+ *     句型照 SPX Point 多功能插件 1.3.8（見 callScriptInfo 上方註解）
+ * callScriptInfo(同上) → {text, coversRecycle, coversIdSign, cash}   coversX：句子已包含號碼單／證件簽名提醒，content.js 不要再唸
+ * callNeedsCash(status, total, pendingCod) → boolean
  * callScriptKey(taskId) → 'call|<id>'
  * packageAge(rows, now) → [{storage, tail5, cod, inbound, day, collectBy, overdue}]（依櫃位自然排序）
  * taipeiDay(ms) → 整數日序；formatTaipei(ms) → 'YYYY-MM-DD HH:mm'
@@ -212,17 +215,51 @@
     if (status === 'not-required') return cash ? '請備妥現金' : '';
     return '';
   }
-  function buildCallScript(o) {
+  // 叫號資訊（照 SPX Point 多功能插件 1.3.8 的 Number_calling_voice 句型）：
+  //   不須驗證：「12號，末三碼 1 2 3，請至櫃台確認您的包裹姓名並備妥您的現金。號碼單請幫我丟至旁邊的回收盒，謝謝您的配合」
+  //   已驗證　：同上，有代收金額才加「並備妥您的現金」
+  //   要看證件：「…請至櫃台確認您的包裹姓名並備妥您的實體身份證件（及現金）。號碼單請簽名後交給門市人員，謝謝您的配合」
+  // 現金判斷：不須驗證（貨到付款才免驗證）一律要現金，除非 total 明確是 0 而且 pendingCod 也明確是 false；
+  // 其他狀態看 total > 0 或待取包裹裡有代收金額（pendingCod）。
+  function callNeedsCash(status, total, pendingCod) {
+    const amt = typeof total === 'number' && Number.isFinite(total) ? total : null;
+    if (amt !== null && amt > 0) return true;
+    if (pendingCod === true) return true;
+    if (status === 'not-required') return !(amt === 0 && pendingCod === false);
+    return false;
+  }
+  function callScriptInfo(o) {
     o = o || {};
-    const parts = [];
     const num = o.queueNum === null || o.queueNum === undefined ? '' : String(o.queueNum).trim();
-    if (num) parts.push(num + ' 號');
     const last3 = /^\d{3}$/.test(String(o.lastThree || '')) ? String(o.lastThree) : '';
-    if (last3) parts.push('末三碼 ' + last3.split('').join(' '));
-    if (!parts.length) return '';
-    const hint = hintForStatus(o.status, o.total, !!o.omitIdHint);
-    if (hint) parts.push(hint);
-    return parts.join('，');
+    const empty = { text: '', coversRecycle: false, coversIdSign: false, cash: false };
+    if (!num && !last3) return empty;
+    const head = [num ? num + '號' : '', last3 ? '末三碼 ' + last3.split('').join(' ') : ''].filter(Boolean).join('，');
+    const cash = callNeedsCash(o.status, o.total, o.pendingCod);
+    const withSlip = o.withSlip !== false;
+    const withSign = o.withSign !== false;
+    let body = '請至櫃台確認您的包裹姓名';
+    let tail = '';
+    let coversRecycle = false;
+    let coversIdSign = false;
+    if (o.status === 'need-verify-id') {
+      body += '並備妥您的實體身份證件' + (cash ? '及現金' : '');
+      if (withSign || withSlip) {
+        tail = '號碼單請簽名後交給門市人員，謝謝您的配合';
+        coversRecycle = true; // 號碼單交給門市人員，不再另外提醒丟回收籃
+        coversIdSign = true;
+      }
+    } else {
+      if (cash) body += '並備妥您的現金';
+      if (withSlip) {
+        tail = '號碼單請幫我丟至旁邊的回收盒，謝謝您的配合';
+        coversRecycle = true;
+      }
+    }
+    return { text: head + '，' + body + (tail ? '。' + tail : ''), coversRecycle, coversIdSign, cash };
+  }
+  function buildCallScript(o) {
+    return callScriptInfo(o).text;
   }
   function callScriptKey(taskId) {
     return 'call|' + normId(taskId);
@@ -381,6 +418,8 @@
     decide,
     hintForStatus,
     buildCallScript,
+    callScriptInfo,
+    callNeedsCash,
     callScriptKey,
     packageAge,
     taipeiDay,

@@ -202,66 +202,92 @@
         } catch (e) {}
     }
 
+    function ensurePickStyle() {
+        if (document.getElementById('sat-pick-style')) return;
+        const s = document.createElement('style');
+        s.id = 'sat-pick-style';
+        s.textContent = [
+            '#sat-pick-overlay{position:fixed;inset:0;z-index:2147483647;background:#fff;display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;animation:sat-pick-in .25s ease}',
+            '@keyframes sat-pick-in{from{opacity:0}to{opacity:1}}',
+            '#sat-pick-overlay .sat-pick__box{width:min(96vw,1200px);max-height:96vh;overflow:auto;padding:24px;text-align:center;box-sizing:border-box}',
+            '#sat-pick-overlay .sat-pick__title{font-size:clamp(30px,4.2vw,52px);font-weight:900;color:#282828}',
+            '#sat-pick-overlay .sat-pick__sub{font-size:clamp(16px,1.8vw,22px);font-weight:bold;color:#64748b;margin:10px 0 26px}',
+            '#sat-pick-overlay .sat-pick__grid{display:flex;flex-wrap:wrap;justify-content:center;gap:clamp(12px,2vw,24px)}',
+            '#sat-pick-overlay .sat-pick__card{position:relative;flex:0 1 260px;min-height:clamp(170px,26vh,240px);border-radius:10px;padding:22px 12px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;user-select:none;background:#e2e8f0;color:#64748b;box-shadow:0 6px 16px rgba(0,0,0,.10);transition:transform .15s,background .15s}',
+            '#sat-pick-overlay .sat-pick__card:active{transform:scale(.97)}',
+            '#sat-pick-overlay .sat-pick__card.is-on{background:#1c71c8;color:#fff}',
+            '#sat-pick-overlay .sat-pick__grid--many .sat-pick__card{flex-basis:220px;min-height:150px}',
+            '#sat-pick-overlay .sat-pick__mark{position:absolute;top:10px;right:10px;width:38px;height:38px;border-radius:50%;border:3px solid currentColor;font-size:24px;font-weight:900;line-height:32px;box-sizing:border-box}',
+            '#sat-pick-overlay .sat-pick__label{font-size:clamp(15px,1.6vw,20px);font-weight:bold}',
+            '#sat-pick-overlay .sat-pick__code{font-size:clamp(40px,5vw,64px);font-weight:900;letter-spacing:.06em;line-height:1.1}',
+            '#sat-pick-overlay .sat-pick__pay{font-size:clamp(16px,1.8vw,22px);font-weight:bold}',
+            '#sat-pick-overlay .sat-pick__summary{font-size:clamp(20px,2.4vw,30px);font-weight:900;color:#ee4d2d;margin:24px 0 18px}',
+            '#sat-pick-overlay .sat-pick__row{display:flex;gap:clamp(12px,2vw,24px);justify-content:center}',
+            '#sat-pick-overlay .sat-pick__btn{flex:0 1 340px;font-size:clamp(24px,3vw,38px);font-weight:900;padding:22px 12px;border:none;border-radius:10px;color:#fff;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.14);font-family:inherit}',
+            '#sat-pick-overlay .sat-pick__btn--all{background:#e0871a}',
+            '#sat-pick-overlay .sat-pick__btn--ok{background:#ed4d4d}',
+            '#sat-pick-overlay .sat-pick__btn:disabled{opacity:.35;cursor:not-allowed}'
+        ].join('');
+        (document.head || document.documentElement).append(s);
+    }
+
     function show(groups) {
         close();
         const all = groups.flatMap(g => g.parcels);
         if (!all.length) return;
         const single = all.length === 1; // 只有一件：顯示確認畫面
         const chosen = new Set(all.map(p => p.tracking));
-        const style = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;';
-        overlay = el('div', { style: { cssText: style } });
-        overlay.style.cssText = style;
-        const box = el('div');
-        box.style.cssText = 'background:#fff;border-radius:24px;padding:28px;width:min(720px,94vw);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.35);';
-        const title = el('div', { textContent: single ? '確認要領取這件包裹嗎？' : '這次要拿哪幾件？' });
-        title.style.cssText = 'font-size:34px;font-weight:900;color:#0f172a;margin-bottom:6px;';
-        const sub = el('div', { textContent: single ? '確認無誤請按「確認領取」。' : '取消勾選這次不拿的包裹，再按「確定」。全部都拿請按「全部都拿」。' });
-        sub.style.cssText = 'font-size:18px;color:#475569;margin-bottom:18px;';
+        // 樣式跟報到機「驗證三選一」一致：白色全螢幕、大標題、彩色大卡片
+        ensurePickStyle();
+        overlay = el('div');
+        overlay.id = 'sat-pick-overlay';
+        const box = el('div', { className: 'sat-pick__box' });
+        const title = el('div', { className: 'sat-pick__title', textContent: single ? '確認要領取這件包裹嗎？' : '這次要拿哪幾件包裹？' });
+        const sub = el('div', { className: 'sat-pick__sub', textContent: single ? '確認無誤請按「確認領取」' : '點包裹可以取消，這次不拿的請取消後按「確定」' });
         box.append(title, sub);
 
-        const summary = el('div');
-        summary.style.cssText = 'font-size:22px;font-weight:800;color:#ee4d2d;margin:14px 0;';
-        const confirmBtn = el('button', { type: 'button', textContent: '確定' });
+        const grid = el('div', { className: 'sat-pick__grid' + (all.length > 4 ? ' sat-pick__grid--many' : '') });
+        const summary = el('div', { className: 'sat-pick__summary' });
+        const confirmBtn = el('button', { type: 'button', className: 'sat-pick__btn sat-pick__btn--ok', textContent: '確定' });
         const refresh = () => {
             const sel = all.filter(p => chosen.has(p.tracking));
             const cod = sel.reduce((s, p) => s + p.cod, 0);
             summary.textContent = `已選 ${sel.length} / ${all.length} 件` + (cod ? `，應付 NT$${cod.toLocaleString()}` : '');
             confirmBtn.disabled = sel.length === 0;
-            confirmBtn.style.opacity = sel.length ? '1' : '.4';
         };
 
         for (const p of all) {
-            const cb = el('input', { type: 'checkbox', checked: true });
-            cb.style.cssText = 'width:34px;height:34px;accent-color:#ee4d2d;flex:none;' + (single ? 'display:none;' : '');
-            const label = el('label', {}, [
-                cb,
-                el('span', { textContent: '單號末四碼 ' + p.tracking.slice(-4) }),
-                el('span', { textContent: p.cod ? `貨到付款 NT$${p.cod.toLocaleString()}` : '已付款' })
-            ]);
-            label.style.cssText = 'display:flex;align-items:center;gap:16px;padding:16px 18px;margin:8px 0;border:2px solid #e2e8f0;border-radius:16px;font-size:24px;font-weight:700;color:#0f172a;cursor:pointer;';
-            label.lastChild.style.cssText = 'margin-left:auto;font-size:20px;color:#334155;';
-            cb.addEventListener('change', () => {
-                if (cb.checked) chosen.add(p.tracking); else chosen.delete(p.tracking);
-                label.style.opacity = cb.checked ? '1' : '.45';
-                refresh();
-                bump();
-            });
-            box.append(label);
+            const card = el('div', { className: 'sat-pick__card is-on' });
+            card.setAttribute('role', 'checkbox');
+            card.setAttribute('aria-checked', 'true');
+            const mark = el('div', { className: 'sat-pick__mark', textContent: '✓' });
+            const label = el('div', { className: 'sat-pick__label', textContent: '單號末四碼' });
+            const code = el('div', { className: 'sat-pick__code', textContent: p.tracking.slice(-4) });
+            const pay = el('div', { className: 'sat-pick__pay', textContent: p.cod ? `貨到付款 NT$${p.cod.toLocaleString()}` : '已付款' });
+            card.append(mark, label, code, pay);
+            if (!single) {
+                card.addEventListener('click', () => {
+                    if (chosen.has(p.tracking)) chosen.delete(p.tracking); else chosen.add(p.tracking);
+                    const on = chosen.has(p.tracking);
+                    card.classList.toggle('is-on', on);
+                    card.setAttribute('aria-checked', String(on));
+                    mark.textContent = on ? '✓' : '';
+                    refresh();
+                    bump();
+                });
+            }
+            grid.append(card);
         }
-        box.append(summary);
+        box.append(grid, summary);
 
-        const allBtn = el('button', { type: 'button', textContent: '全部都拿' });
-        const btnCss = 'flex:1;font-size:26px;font-weight:900;padding:18px;border-radius:16px;border:none;cursor:pointer;';
-        allBtn.style.cssText = btnCss + 'background:#f1f5f9;color:#0f172a;';
-        confirmBtn.style.cssText = btnCss + 'background:#ee4d2d;color:#fff;';
+        const allBtn = el('button', { type: 'button', className: 'sat-pick__btn sat-pick__btn--all', textContent: '全部都拿' });
         allBtn.addEventListener('click', () => { save(all, new Set(all.map(p => p.tracking))); close(); });
         confirmBtn.addEventListener('click', () => { if (chosen.size) { save(all, chosen); close(); } });
         if (single) {
             summary.style.display = 'none';
             confirmBtn.textContent = '確認領取';
         }
-        const row = el('div', {}, single ? [confirmBtn] : [allBtn, confirmBtn]);
-        row.style.cssText = 'display:flex;gap:14px;';
+        const row = el('div', { className: 'sat-pick__row' }, single ? [confirmBtn] : [allBtn, confirmBtn]);
         box.append(row);
         overlay.append(box);
         (document.body || document.documentElement).append(overlay);

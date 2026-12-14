@@ -39,6 +39,9 @@
  * pendingWrapperAccept({title, warning}) → boolean    P7
  * suggestPack(packList) → {id, name}|null             id 32 只標「建議」
  * boxToFailureSentence(message)
+ * scanBoxRoute(value, {nakedRe, rfidRe, N, scannedSet, mode, field}) → {kind, value}
+ *     「掃碼偵測」單一輸入框用：同 classifyScan，但任何模式下 RFID 樣式的 BOX 碼都導向 RFID 欄（'rfid'／'rfid-empty'）
+ * 播報用語對齊 SPX Point 多功能插件：完成「完成裝箱，共 N 件」、裸箱「裸箱已裝箱完成，共 N 件」、失敗「錯誤：原因，目前 N 件」
  */
 (function (root, factory) {
   const api = factory();
@@ -150,7 +153,7 @@
   function buildFailureSentence(reason, N, kind) {
     if (kind === 'boxto') return boxToFailureSentence(reason);
     const r = String(reason || '').trim();
-    return '刷件失敗，' + (r ? r + '，' : '') + '目前 ' + Math.max(0, Number(N) || 0) + ' 件';
+    return '錯誤：' + (r || '刷件失敗') + '，目前 ' + Math.max(0, Number(N) || 0) + ' 件';
   }
   function boxToFailureSentence(message) {
     const m = String(message == null ? '' : message).replace(/\s+/g, ' ').trim().slice(0, 20);
@@ -160,7 +163,17 @@
     o = o || {};
     const n = Math.max(0, Number(N) || 0);
     if (o.kind === 'fbs') return '完成裝箱，共 ' + n + ' 張';
-    return (o.naked ? '裸箱完成' : '完成裝箱') + '，共 ' + n + ' 件';
+    return (o.naked ? '裸箱已裝箱完成' : '完成裝箱') + '，共 ' + n + ' 件';
+  }
+
+  // 「掃碼偵測」輸入框：包裹單號與物流箱 RFID 刷在同一格（SPX Point 的 all_pack_input）
+  function scanBoxRoute(value, o) {
+    o = o || {};
+    const c = classifyScan(value, o);
+    if (c.kind !== 'pass') return c;
+    const rfid = o.rfidRe || compileRe(null, '^BOX[0-9A-Z]{6,}$');
+    if (rfid.test(c.value)) return { kind: (Number(o.N) || 0) > 0 ? 'rfid' : 'rfid-empty', value: c.value };
+    return c;
   }
 
   // ---------- 停頓判斷 ----------
@@ -407,6 +420,7 @@
     buildFailureSentence,
     buildCompleteSentence,
     boxToFailureSentence,
+    scanBoxRoute,
     shouldSpeak,
     resolveN,
     pendingFromCache,

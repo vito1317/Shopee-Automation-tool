@@ -21,6 +21,9 @@
  * enterGuard(pageShownAt, keyAt, now, {minMs=1500}) → boolean   （K3）
  *     包裹頁出現後 minMs 內不理 Enter，而且 keydown 必須發生在包裹頁出現之後。
  * parseAmount(text) → number|null   去掉非數字（保留小數點）後轉數字；轉不出來回 null
+ * parseCount(text) → number|null   取第一串數字當件數
+ * partialAllowed(count) → boolean    件數 > 1（或讀不到）才顯示「非全領」
+ * confirmSig({amount, needId}) → string   包裹頁一進來確認過的內容；變了就要重新確認
  * planQuestions({amount, needId, fromEnter}) → ('cash'|'id'|'plain')[]
  *     金額 > 0 → 'cash'；需要證件 → 'id'；兩者都沒有：fromEnter（實體 Enter）→ ['plain']（K3：一定先確認），否則 []（不攔）
  * successSentence({cash, id}) → string   取號成功句
@@ -156,6 +159,23 @@
     const v = parseFloat(s);
     return isFinite(v) ? v : null;
   }
+  // 包裹數量（「送達門市包裹數量」欄）：只取整數；轉不出來回 null
+  function parseCount(text) {
+    if (text == null) return null;
+    const m = /\d+/.exec(String(text));
+    if (!m) return null;
+    const n = parseInt(m[0], 10);
+    return isFinite(n) && n >= 0 ? n : null;
+  }
+  // 「非全領」只在多件包裹時出現（件數讀不到時保守地顯示）
+  function partialAllowed(count) {
+    return count == null || count > 1;
+  }
+  // 確認過的內容簽章：金額或是否需要證件變了就要重新確認
+  function confirmSig(info) {
+    const o = info || {};
+    return (typeof o.amount === 'number' ? String(o.amount) : '-') + '|' + (o.needId ? 'id' : '');
+  }
   function planQuestions(o) {
     const opt = o || {};
     const out = [];
@@ -167,10 +187,12 @@
 
   const TEXT = Object.freeze({
     imeHint: '請切換為英文輸入法',
-    g09Title: '09 已經幫您輸入了',
-    g09Body: '畫面上 09 已預先填好。請只輸入 09 後面的 8 位數字。您剛剛是不是多打了 09？',
-    g09Clear: '清除重打',
-    g09Keep: '我的號碼就是 09 09 開頭',
+    // 09 重打詢問（SPX Point 樣式：黑色半透明全螢幕、白色大字、藍／紅大按鈕）
+    g09Title: '已有09開頭，無需重複輸入',
+    g09Body: '請問是否要幫你清除',
+    g09Clear: '清除09開頭',
+    g09Keep: '保留09開頭',
+    g09Reminder: '*已自動帶入09開頭，無須重複輸入',
     g09Cleared: '請輸入 09 後面的 8 位數字',
     g09NotFound: '查不到包裹。提醒您，09 已預先輸入，請只輸入後面 8 碼',
     verifyTitle: '您有0元包裹，請選擇驗證身分方式',
@@ -191,19 +213,31 @@
     pinWrong: '驗證碼錯誤，請再輸入一次',
     pinFailed: '驗證失敗，請再試一次或洽櫃台',
     reopen: '改用其他方式',
+    // 現金／證件確認（SPX Point 樣式）
     cashTitle: '請確認身上現金是否足夠？',
-    cashBody: (amt) => '應付金額 $' + amt + '（實際金額以櫃台結帳為準）',
-    cashSay: (amt) => '應付金額 ' + amt + ' 元。請確認身上現金是否足夠。按 1 足夠，按 2 不足，按 3 只領部分。',
+    cashBody: (amt, count) => (count ? '共' + count + '件包裹，' : '') + '總付款金額$' + amt + '元',
+    cashSay: (amt, partialOk) => '請備好足夠現金。總付款金額 ' + amt + ' 元，請確認身上現金是否足夠。按 1 足夠，按 2 不足' + (partialOk ? '，按 3 非全領。' : '。'),
     cashOk: '足夠',
     cashNo: '不足',
-    cashPartial: '只領部分',
-    cashNoSay: '請備妥現金後再來取號，謝謝',
-    cashPartialSay: '請到櫃台告訴店員要領哪幾件',
-    idTitle: '請確認您有帶收件人的身分證件',
-    idSay: '請確認您有帶收件人的身分證件。按 1 有帶，按 2 沒帶。',
-    idOk: '有帶',
-    idNo: '沒帶',
-    idNoSay: '請攜帶證件後再來，謝謝',
+    cashPartial: '非全領',
+    cashNoTitle: '請備足現金再進行報到',
+    cashNoSay: '請備足您的現金再進行報到',
+    backHomeLabel: '回首頁',
+    partialLines: ['請列印後至櫃檯告知', '要取貨的包裹金額即可'],
+    partialThanks: '謝謝您的配合',
+    partialOk: '已了解',
+    partialBackLabel: '跳轉包裹資訊',
+    cashPartialSay: '請列印後至櫃檯告知要領取的包裹金額',
+    idTitle: '請確認是否有攜帶實體證件？',
+    idSay: (withCash) => (withCash ? '請備好足夠現金及實體身分證件。' : '請備好實體身分證件。') + '請確認是否有攜帶實體證件？按 1 有攜帶，按 2 未帶。',
+    idOk: '有攜帶',
+    idNo: '未帶',
+    idNoTitle: '請備足證件再進行報到',
+    idNoSay: '請備足您的證件再進行報到',
+    parcelSayPlain: '請確認包裹資訊無誤後在按下列印',
+    infoAmountLabel: '總共需付款金額：',
+    infoCountLabel: '送達門市包裹數量：',
+    holdHint: '請勿連續點擊，耐心等候！',
     plainTitle: '要取號嗎？',
     plainBody: '按 1 取號，按 2 取消',
     plainSay: '按 1 取號，按 2 取消。',
@@ -321,6 +355,9 @@
     keyRoute,
     enterGuard,
     parseAmount,
+    parseCount,
+    partialAllowed,
+    confirmSig,
     planQuestions,
     successSentence,
     autoDismissDecision,

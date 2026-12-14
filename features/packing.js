@@ -8,7 +8,8 @@
  *   packing.pauseFbs   FBS 停頓播報（featurePackPauseFbs）
  *   packing.pauseBoxTo 標準配送 Scan TO 停頓播報（featurePackPauseBoxTo）
  *   packing.pending    待裝件數 P 的被動接收（ndd／hd list）與列表頁 DOM 備援（P7）
- *   packing.flow       裝箱模式 box9999／smart／manual、裸箱自動選「不綁定」（featureNakedBoxAutoProceed）
+ *   packing.flow       裝箱模式 box9999／smart／manual、裸箱自動選「不綁定」（featureNakedBoxAutoProceed）、
+ *                      「掃碼偵測」單一輸入框（packScanBoxEnabled）、「裝物流箱／裝裸箱」切換鈕（manual）
  *   packing.autopack   自動切換包裝（featureNextDayAutoPackType）
  *   packing.next       自動開始下一筆（featureNextDayAutoStartEnabled）＋列表頁掃描即開始（featureNextDayScanToStart）
  *   packing.oldNotice  舊版 Vue NDD 詳細頁只顯示提示（P13）
@@ -20,6 +21,10 @@
  *   - 完成、Proceed、Create Pack、Confirm and Print 一律是按 SPX 自己的按鈕。
  *   - 擴充直接送出的 POST 只有 transport/update、container_task/update（mode=create 且 N=0）。
  *   - 文字一律 textContent；自建元素一律 sat- 前綴；不用 data-v-* 或雜湊 class。
+ *
+ * 畫面樣式對齊 SPX Point 多功能插件 1.3.8（作者同意合併）：掃碼偵測列（128px 標籤＋240px 輸入框）、
+ * 「裝物流箱／裝裸箱」主色按鈕、置中紅色未打包提醒框。對方的提示音是 Shopee 伺服器上的 mp3、
+ * 示意 GIF 是 Shopee 標籤／蝦皮店到店櫃體圖，都不引用；改用 SatUI.beep 與純 CSS 的箱子動畫。
  *
  * 測試掛點：globalThis.__satPacking（只讀狀態，給 e2e 檢查用）
  */
@@ -139,6 +144,46 @@
   function txt(el) {
     return D ? D.text(el) : String((el && el.textContent) || '').trim();
   }
+  // 自建元素的樣式（全部以 #sat- 開頭，不動 SPX 的 class）
+  const PACK_CSS = [
+    '#sat-pack-scan{display:flex;align-items:center;margin:0 0 8px;font:14px/1.5 var(--sat-font,sans-serif)}',
+    '#sat-pack-scan .sat-pack-scan__label{flex:0 0 auto;width:128px;box-sizing:content-box;padding-right:12px;text-align:right;white-space:nowrap;color:#595959}',
+    '#sat-pack-scan .sat-pack-scan__input{box-sizing:border-box;width:240px;height:32px;padding:0 10px;border:1px solid #e5e5e5;border-radius:4px;background:#fff;color:#333;font:inherit;outline:none;transition:border-color .2s,box-shadow .2s}',
+    '#sat-pack-scan .sat-pack-scan__input:hover{border-color:#ee4d2d}',
+    '#sat-pack-scan .sat-pack-scan__input:focus{border-color:#ee4d2d;box-shadow:0 0 0 2px rgba(238,77,45,.2)}',
+    '#sat-pack-scan .sat-pack-scan__input::placeholder{color:#bfbfbf}',
+    '#sat-pack-scan.sat-pack-scan--err .sat-pack-scan__input{border-color:#f32345;box-shadow:0 0 0 2px rgba(243,35,69,.25)}',
+    // 取代對方 pack.gif 的純 CSS 小動畫：箱子＋掃描紅線（輸入框有焦點時才動）
+    '#sat-pack-scan .sat-pack-scan__anim{position:relative;flex:0 0 26px;width:26px;height:22px;margin-left:10px;opacity:.35;transition:opacity .2s}',
+    '#sat-pack-scan .sat-pack-scan__box{position:absolute;left:2px;right:2px;bottom:0;height:15px;border-radius:2px;background:#d9a35b;box-shadow:inset 0 -2px 0 #b97d35}',
+    '#sat-pack-scan .sat-pack-scan__box::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:5px;margin-left:-2.5px;background:#8c8c8c}',
+    '#sat-pack-scan .sat-pack-scan__lid{position:absolute;left:0;right:0;top:3px;height:4px;border-radius:2px;background:#c98d43}',
+    '#sat-pack-scan .sat-pack-scan__beam{position:absolute;left:-2px;right:-2px;top:6px;height:2px;background:#f32345;box-shadow:0 0 4px #f32345;opacity:0}',
+    '#sat-pack-scan:focus-within .sat-pack-scan__anim{opacity:1}',
+    '#sat-pack-scan:focus-within .sat-pack-scan__beam{animation:sat-pack-beam 1.2s ease-in-out infinite}',
+    '@keyframes sat-pack-beam{0%{top:6px;opacity:0}15%{opacity:1}85%{opacity:1}100%{top:21px;opacity:0}}',
+    '@media (prefers-reduced-motion:reduce){#sat-pack-scan:focus-within .sat-pack-scan__beam{animation:none;opacity:1;top:13px}}',
+    '#sat-pack-mode-toggle{display:inline-flex;align-items:center;height:32px;margin-left:5px;padding:0 16px;border:1px solid #ee4d2d;border-radius:4px;background:#ee4d2d;color:#fff;font:14px/1 var(--sat-font,sans-serif);cursor:pointer;vertical-align:middle}',
+    '#sat-pack-mode-toggle:hover{background:#f05d40;border-color:#f05d40}',
+    '#sat-pack-mode-toggle[aria-pressed="true"]{background:#d0011b;border-color:#d0011b}',
+    '#sat-ndd-banner{position:fixed;top:0;left:50%;right:auto;transform:translateX(-50%);width:350px;max-width:96vw;box-sizing:border-box;z-index:2147480000;padding:8px 12px;border-radius:4px;background:red;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:bold 24px/1.4 var(--sat-font,sans-serif);text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.25)}',
+    '#sat-ndd-banner .sat-ndd-banner__text{display:flex;flex-direction:column;align-items:center;cursor:pointer}',
+    '#sat-ndd-banner .sat-ndd-banner__sub{font-size:18px}',
+    '#sat-ndd-banner .sat-ndd-banner__note{font-size:13px;font-weight:normal;opacity:.9}',
+    '#sat-ndd-banner .sat-ndd-banner__btns{display:flex;gap:8px;align-items:center;margin-top:2px}',
+    '#sat-ndd-banner .sat-ndd-banner__close{width:50px;border:0;background:red;color:#fff;font:bold 24px/1 var(--sat-font,sans-serif);cursor:pointer;padding:0}',
+    '#sat-ndd-banner .sat-ndd-banner__ex{border:1px solid #fff;border-radius:4px;background:transparent;color:#fff;font:13px/1.4 var(--sat-font,sans-serif);padding:1px 8px;cursor:pointer}',
+    '#sat-ndd-banner .sat-ndd-banner__list{align-self:stretch;max-height:40vh;overflow:auto;margin-top:6px;padding:6px;border-radius:4px;background:#fff;color:#222;font:14px/1.5 var(--sat-font,sans-serif);text-align:left}',
+    '#sat-ndd-banner .sat-ndd-banner__list label{display:block}',
+    '#sat-ndd-banner .sat-ndd-banner__add{margin-top:4px}',
+  ].join('\n');
+  function ensurePackCss() {
+    if (doc.getElementById('sat-packing-css')) return;
+    const st = doc.createElement('style');
+    st.id = 'sat-packing-css';
+    st.textContent = PACK_CSS;
+    (doc.head || doc.documentElement).appendChild(st);
+  }
   function visible(el) {
     return D ? D.isVisible(el) : !!el;
   }
@@ -183,7 +228,7 @@
     if (!rf) return null;
     const form = rf.closest('form') || rf.closest('[class*="form"]');
     if (!form) return null;
-    return Array.from(form.querySelectorAll('input')).find((i) => i !== rf && i.type !== 'hidden' && !i.closest('[class*="select"]')) || null;
+    return Array.from(form.querySelectorAll('input')).find((i) => i !== rf && i.type !== 'hidden' && !D.isOurs(i) && !i.closest('[class*="select"]')) || null;
   }
   function completeButton() {
     const cont = doc.querySelector('[class*="index_totalParcelContainer"]');
@@ -814,7 +859,10 @@
       e.stopImmediatePropagation();
       e.stopPropagation();
     };
-    const sayEmpty = () => say('還沒有包裹，不能結箱', { key: 'pack-empty', priority: 2 });
+    const sayEmpty = () => {
+      if (UI) UI.beep('error');
+      say('還沒有包裹，不能結箱', { key: 'pack-empty', priority: 2 });
+    };
 
     function checkModal() {
       const m = noRfidModal();
@@ -884,20 +932,126 @@
           return;
         }
         if (t !== ord || e.key !== 'Enter') return;
-        const c = L.classifyScan(ord.value, { nakedRe: nakedRe(), rfidRe: rfidRe(), N: TK.N(), scannedSet: TK.scanned, mode: mode(), field: TK.kind });
+        const c = L.classifyScan(ord.value, scanOpts());
         if (c.kind === 'pass' || c.kind === 'empty') return;
         stop(e);
         D.setValue(ord, '');
-        if (c.kind === 'naked' || c.kind === 'repeat-single') nakedComplete(c.kind);
-        else if (c.kind === 'naked-empty' || c.kind === 'rfid-empty') sayEmpty();
-        else if (c.kind === 'rfid') {
-          if (!rf || rf.disabled) return sayEmpty();
-          D.setValue(rf, c.value);
-          setTimeout(() => D.pressEnter(rf), 0); // SPX 原本「RFID 欄按 Enter 就完成並帶 rfid」
-        }
+        routeSpecial(c);
       },
       true
     );
+    function scanOpts() {
+      return { nakedRe: nakedRe(), rfidRe: rfidRe(), N: TK.N(), scannedSet: TK.scanned, mode: mode(), field: TK.kind };
+    }
+    // 裸箱碼／RFID／重複刷第一件：一律走我們自己的安全流程（絕不把裸箱碼送進 SPX）
+    function routeSpecial(c) {
+      const rf = rfidInput();
+      if (c.kind === 'naked' || c.kind === 'repeat-single') nakedComplete(c.kind);
+      else if (c.kind === 'naked-empty' || c.kind === 'rfid-empty') sayEmpty();
+      else if (c.kind === 'rfid') {
+        if (!rf || rf.disabled) return sayEmpty();
+        D.setValue(rf, c.value);
+        setTimeout(() => D.pressEnter(rf), 0); // SPX 原本「RFID 欄按 Enter 就完成並帶 rfid」
+      }
+    }
+
+    // ---------- 「掃碼偵測」單一輸入框（packScanBoxEnabled；對齊 SPX Point 的 all_pack_input） ----------
+    function scanBoxWanted(row) {
+      if (!isOn(s(), 'packScanBoxEnabled') || !TK.active || TK.completed) return false;
+      return !!row || TK.created(); // 出現後就留著，避免請求中輸入框暫時 disabled 造成閃爍
+    }
+    function flashErr(row) {
+      if (!row) return;
+      row.classList.add('sat-pack-scan--err');
+      ctx.timeout(() => row.classList.remove('sat-pack-scan--err'), 900);
+    }
+    function refocusBox(inp, ms) {
+      ctx.timeout(() => {
+        if (!inp.isConnected || anyModalOpen()) return;
+        const a = doc.activeElement;
+        if (a && a !== inp && a !== doc.body && a !== doc.documentElement && a !== orderInput(TK.kind) && a !== rfidInput()) return;
+        D.focus(inp);
+      }, ms);
+    }
+    function scanFromBox(row, inp, raw) {
+      TK.touch();
+      TK.operated = true;
+      TK.emit('typing', {});
+      const c = L.scanBoxRoute(raw, scanOpts());
+      if (c.kind === 'empty') return;
+      if (c.kind !== 'pass') {
+        if (c.kind === 'naked-empty' || c.kind === 'rfid-empty') flashErr(row);
+        routeSpecial(c);
+        refocusBox(inp, 300);
+        return;
+      }
+      const ord = orderInput(TK.kind);
+      if (!ord || ord.disabled) {
+        flashErr(row);
+        if (UI) UI.beep('error');
+        toast('現在不能刷入包裹，請看畫面', 'error');
+        return;
+      }
+      // 交給 SPX 自己的包裹欄：填值＋Enter（跟店員手刷一樣，由 SPX 送出 order/add）
+      D.setValue(ord, c.value);
+      TK.lastEnter = { t: now(), value: c.value };
+      TK.emit('enter', TK.lastEnter);
+      D.pressEnter(ord);
+      refocusBox(inp, 300);
+    }
+    function renderScanBox() {
+      let row = doc.getElementById('sat-pack-scan');
+      if (!scanBoxWanted(row)) {
+        if (row) row.remove();
+        return;
+      }
+      if (row && row.isConnected) return;
+      const ord = orderInput(TK.kind);
+      const anchor = doc.querySelector('.ssc-react-form-item[data-name="to_pack_id"]') || (ord && ord.closest('.ssc-react-form-item, [class*="form-item"]'));
+      if (!anchor || !anchor.parentElement) return;
+      ensurePackCss();
+      row = doc.createElement('div');
+      row.id = 'sat-pack-scan';
+      const lab = doc.createElement('label');
+      lab.className = 'sat-pack-scan__label';
+      lab.htmlFor = 'sat-pack-scan-input';
+      lab.textContent = '掃碼偵測';
+      const inp = doc.createElement('input');
+      inp.id = 'sat-pack-scan-input';
+      inp.className = 'sat-pack-scan__input';
+      inp.type = 'text';
+      inp.autocomplete = 'off';
+      inp.spellcheck = false;
+      inp.placeholder = '直接刷入包裹跟RFID完成裝箱';
+      const anim = doc.createElement('span');
+      anim.className = 'sat-pack-scan__anim';
+      anim.setAttribute('aria-hidden', 'true');
+      ['sat-pack-scan__box', 'sat-pack-scan__lid', 'sat-pack-scan__beam'].forEach((c) => {
+        const x = doc.createElement('span');
+        x.className = c;
+        anim.appendChild(x);
+      });
+      row.append(lab, inp, anim);
+      inp.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing || !e.isTrusted) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const v = inp.value;
+        inp.value = '';
+        scanFromBox(row, inp, v);
+      });
+      // 對方的 pack_to_focue_blur：焦點掉到空白處時 1 秒後拉回（點到別的欄位／按鈕就不搶）
+      inp.addEventListener('blur', (e) => {
+        if (e.relatedTarget && e.relatedTarget !== doc.body) return;
+        refocusBox(inp, 1000);
+      });
+      anchor.parentElement.insertBefore(row, anchor);
+      ctx.el(row);
+      D.focus(inp);
+    }
+    ctx.onDom(renderScanBox);
+    ctx.interval(renderScanBox, 1000);
+    renderScanBox();
 
     // P6：店員手動按完成、RFID 空白 → 只有開了獨立開關（box9999）才自動 Proceed
     ctx.on(
@@ -954,30 +1108,35 @@
       } else if (TK.N() > 1) F.manualWant = false;
     }, 200);
 
+    // 「裝物流箱／裝裸箱」切換鈕（對齊 SPX Point 的 Switch_boxing_mode：按鈕文字＝目前模式，放在詳細頁標題旁）
     function renderToggle() {
+      const title = doc.querySelector('.ssc-react-detail-area-title');
       const bc = doc.querySelector('.ssc-breadcrumb');
       let btn = doc.getElementById('sat-pack-mode-toggle');
-      if (mode() !== 'manual' || TK.kind !== 'ndd' || !bc) {
+      if (mode() !== 'manual' || TK.kind !== 'ndd' || !(title || bc)) {
         if (btn) btn.remove();
         return;
       }
       if (!btn) {
+        ensurePackCss();
         btn = doc.createElement('button');
         btn.type = 'button';
         btn.id = 'sat-pack-mode-toggle';
-        btn.className = 'sat-btn sat-pack-mode-toggle';
+        btn.className = 'sat-pack-mode-toggle';
         btn.addEventListener('click', () => S.set('featureOneItemPerBoxEnabled', !ctx.settings.featureOneItemPerBoxEnabled));
-        bc.insertAdjacentElement('afterend', btn);
+        if (title) title.appendChild(btn);
+        else bc.insertAdjacentElement('afterend', btn);
         ctx.el(btn);
       }
       const naked = !!s().featureOneItemPerBoxEnabled;
-      const label = naked ? '裝箱方式：裸箱（一件一箱）' : '裝箱方式：物流箱';
+      const label = naked ? '裝裸箱' : '裝物流箱';
       if (btn.textContent !== label) btn.textContent = label;
+      btn.title = naked ? '點我切換[裝物流箱]模式（一般物流箱，刷 RFID 結箱）' : '點我切換[裝裸箱]模式（一件一箱，刷一件就自動結箱）';
       btn.setAttribute('aria-pressed', naked ? 'true' : 'false');
     }
     ctx.onDom(renderToggle);
     renderToggle();
-    flowCtx = { ctx, renderToggle };
+    flowCtx = { ctx, renderToggle, renderScanBox };
   }
   let flowCtx = null;
   R.register({
@@ -986,7 +1145,10 @@
     enabled: (s) => isOn(s, 'featureNextDayEnabled'),
     enter: flowEnter,
     onSettings() {
-      if (flowCtx) flowCtx.renderToggle();
+      if (flowCtx) {
+        flowCtx.renderToggle();
+        flowCtx.renderScanBox();
+      }
     },
     leave() {
       flowCtx = null;
@@ -1505,7 +1667,7 @@
     const hdRows = hdOn ? L.reminderFilter(data.hd.rows, { excludeList: ex, cutoffMs }) : [];
     const X = nddRows.length;
     const Y = hdRows.length;
-    renderBanner(ctx, { X, Y, hdOn, cutoff: s.nddCutoffTime, rows: nddRows.concat(hdRows), expanded: getExpanded(), setExpanded });
+    renderBanner(ctx, { X, Y, hdOn, cutoff: s.nddCutoffTime, end: s.nddReminderEnd, rows: nddRows.concat(hdRows), expanded: getExpanded(), setExpanded });
     if (X + Y > 0) await ringBells(s, X, Y, hdOn, today, t);
     // 測試掛點
     state.reminder = { X, Y, hdOn };
@@ -1547,21 +1709,31 @@
       if (b) b.remove();
       return;
     }
-    const sig = JSON.stringify([o.X, o.Y, o.hdOn, o.cutoff, o.expanded, o.rows.length]);
+    const sig = JSON.stringify([o.X, o.Y, o.hdOn, o.cutoff, o.end, o.expanded, o.rows.length]);
     if (b && b.dataset.sig === sig) return;
     if (!b) {
+      ensurePackCss();
       b = doc.createElement('div');
       b.id = 'sat-ndd-banner';
-      b.className = 'sat-banner sat-ndd-banner';
+      b.className = 'sat-ndd-banner';
       b.setAttribute('role', 'alert');
-      b.style.cssText = 'background:#d93025;color:#fff;padding:6px 12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;';
+      b.title = '請盡速打包 NDD（點文字前往裝箱頁）';
       (doc.body || doc.documentElement).appendChild(b);
     }
     b.dataset.sig = sig;
-    const text = doc.createElement('span');
+    // 版面對齊 SPX Point 的 Reminder_packing_status：置中紅框、一行一個數字、底下一行時限
+    const text = doc.createElement('div');
     text.className = 'sat-ndd-banner__text';
-    text.style.cssText = 'cursor:pointer;font-weight:bold;flex:1;';
-    text.textContent = 'NDD 共 ' + o.X + ' 件未打包' + (o.hdOn ? '｜店到宅共 ' + o.Y + ' 件未打包' : '') + '（' + o.cutoff + ' 前進店）';
+    const line = (t, cls) => {
+      const sp = doc.createElement('span');
+      if (cls) sp.className = cls;
+      sp.textContent = t;
+      return sp;
+    };
+    text.appendChild(line('NDD 共 ' + o.X + ' 個未打包'));
+    if (o.hdOn) text.appendChild(line('店到家宅配共 ' + o.Y + ' 個未包'));
+    text.appendChild(line(o.end ? '請於 ' + o.end + ' 前打包完成' : '請於指定時間內打包完成', 'sat-ndd-banner__sub'));
+    text.appendChild(line('（統計 ' + o.cutoff + ' 前進店的包裹）', 'sat-ndd-banner__note'));
     text.addEventListener('click', () => {
       if (RT.NDD_LIST.test(location.pathname)) root.scrollTo(0, 0);
       else root.location.assign('/outbound-management/pack-to');
@@ -1583,14 +1755,15 @@
       ss.set('sat.nddBannerHide', { until: now() + 15 * 60000, x: o.X, y: o.Y });
       b.remove();
     });
-    const kids = [text, exBtn, close];
+    const btns = doc.createElement('div');
+    btns.className = 'sat-ndd-banner__btns';
+    btns.append(exBtn, close);
+    const kids = [text, btns];
     if (o.expanded) {
       const box = doc.createElement('div');
       box.className = 'sat-ndd-banner__list';
-      box.style.cssText = 'flex-basis:100%;max-height:40vh;overflow:auto;background:#fff;color:#222;padding:6px;';
       o.rows.slice(0, 300).forEach((r) => {
         const lab = doc.createElement('label');
-        lab.style.cssText = 'display:block;';
         const cb = doc.createElement('input');
         cb.type = 'checkbox';
         cb.value = r.shipment_id;

@@ -142,6 +142,21 @@
     '#sat-multistore-lock .sat-opt-lockbox{background:#fff;border-radius:12px;padding:24px 32px;min-width:360px;max-width:90vw;text-align:center}',
     '#sat-multistore-lock.sat-opt-failed .sat-opt-lockbox{background:#fee2e2;border:3px solid #dc2626;color:#7f1d1d}',
     '#sat-printer-wizard-bar{margin:0 0 10px}',
+    // 投庫單對話框：版面對齊 SPX Point 多功能插件的「列印投庫單」視窗（白底圓角 20px、18px 字、標籤靠右、班別膠囊切換）
+    '#sat-deposit-dialog{background:rgba(87,87,87,.6)}',
+    '#sat-deposit-dialog .sat-opt-modal{border-radius:20px;padding:20px 24px;font-size:18px;min-width:420px}',
+    '#sat-deposit-dialog .sat-opt-title{font-size:20px;text-align:center}',
+    '#sat-deposit-dialog .sat-opt-form{grid-template-columns:110px 1fr;gap:10px 10px}',
+    '#sat-deposit-dialog .sat-opt-form>label{text-align:right;white-space:nowrap}',
+    '#sat-deposit-dialog .sat-opt-form input:not([type=checkbox]),#sat-deposit-dialog .sat-opt-form select{height:32px;box-sizing:border-box;padding:0 6px;border:1px solid #7d8083;border-radius:4px;font-size:16px}',
+    '#sat-deposit-dialog .sat-opt-form input:disabled{border-color:#ecf0f4;background:#f5f5f5;cursor:no-drop}',
+    '#sat-deposit-dialog .sat-opt-denoms{grid-template-columns:repeat(4,max-content 64px);font-size:15px}',
+    '#sat-deposit-dialog .sat-dep-pills{display:inline-flex;align-items:center;justify-self:start;height:40px;border-radius:30px;background:#ededed}',
+    '#sat-deposit-dialog .sat-dep-pill{height:40px;padding:0 20px;border:0;border-radius:20px;background:transparent;color:#000;font:16px/1 inherit;font-family:inherit;cursor:pointer;transition:background .3s,color .3s}',
+    '#sat-deposit-dialog .sat-dep-pill[aria-pressed=true]{background:#409eff;color:#fff}',
+    '#sat-deposit-dialog .sat-dep-note{grid-column:2;margin-top:-6px;color:red;font-size:12px;font-weight:500}',
+    '#sat-deposit-dialog .sat-opt-buttons .sat-btn{height:36px;padding:0 14px;font-size:16px}',
+    '#sat-deposit-dialog #sat-deposit-print{background:#ee4d2d;border-color:#ee4d2d;color:#fff}',
   ].join('\n');
   function ensureStyle() {
     if (doc.getElementById('sat-optional-css')) return;
@@ -336,8 +351,36 @@
         refresh();
       });
       inputs[f.key] = ctl;
-      form.appendChild(h('label', { htmlFor: id, text: f.label + (f.required ? ' *' : '') }));
-      form.appendChild(ctl);
+      form.appendChild(h('label', { htmlFor: id, text: f.label + (f.required ? ' *' : '') + '：' }));
+      // 班別：選項不多時改成膠囊切換（底下的 select 保留並同步，驗證與取值不變）
+      const opts = f.type === 'select' && f.key === 'shift' ? L.fieldOptions(f, s) : [];
+      if (opts.length >= 2 && opts.length <= 4 && f.editable !== false) {
+        const pills = h('div', { class: 'sat-dep-pills', role: 'group', 'aria-label': f.label });
+        const paint = () => Array.from(pills.children).forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === ctl.value ? 'true' : 'false'));
+        opts.forEach((o) =>
+          pills.appendChild(
+            h('button', {
+              type: 'button',
+              class: 'sat-dep-pill',
+              dataset: { v: o },
+              text: o,
+              onclick: () => {
+                ctl.value = o;
+                ctl.dispatchEvent(new root.Event('change', { bubbles: true }));
+                paint();
+              },
+            })
+          )
+        );
+        ctl.addEventListener('change', paint);
+        ctl.style.display = 'none';
+        form.appendChild(h('div', { style: 'display:contents' }, pills, ctl));
+        paint();
+      } else form.appendChild(ctl);
+      if (f.key === 'amount') {
+        form.appendChild(h('span'));
+        form.appendChild(h('span', { class: 'sat-dep-note', text: '*請確認物流金額無誤再列印' }));
+      }
     });
     if (recent !== null && inputs.amount) {
       const btn = h('button', { type: 'button', class: 'sat-btn', id: 'sat-deposit-use-reset', text: '剛重設前金額：NT$ ' + L.formatAmount(recent) + '（使用這個）' });
@@ -396,7 +439,10 @@
         say('投庫單列印失敗');
       }
     });
-    if (inputs.shift) inputs.shift.focus();
+    if (inputs.shift) {
+      const pill = inputs.shift.style.display === 'none' && inputs.shift.parentElement && inputs.shift.parentElement.querySelector('.sat-dep-pill[aria-pressed=true], .sat-dep-pill');
+      (pill || inputs.shift).focus();
+    }
   }
 
   root.SatRouter.register({

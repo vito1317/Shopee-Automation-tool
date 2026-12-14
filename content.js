@@ -759,6 +759,9 @@ window.addEventListener('DOMContentLoaded', () => {
         try { item = G.SatCheckout.buildCallScriptItem(); } catch (e) { item = null; }
         if (!item || !item.text) return null;
         callScript.replaced = !!item.replacesLastThree;
+        // 播報句已經說了號碼單／證件簽名（SPX Point 插件句型）：同一筆不再單獨提醒
+        if (item.coversRecycle) { spokenPhrasesThisSession.add(RECYCLE_SLIP_PHRASE); recycleDeferred = false; }
+        if (item.coversIdSign) spokenPhrasesThisSession.add(ID_SIGN_PHRASE);
         return { text: item.text, key: item.key };
     }
 
