@@ -192,7 +192,7 @@ const OFFSCREEN_PATH = 'vision/offscreen.html';
 const V3_FETCH_TIMEOUT_MS = 5000;
 const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
 const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
-const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get', 'pickup:release', 'lookup:ask', 'lookup:claim', 'lookup:result']);
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get', 'pickup:release', 'refused:get', 'refused:mark', 'refused:cancel', 'lookup:ask', 'lookup:claim', 'lookup:result']);
 let offscreenCreating = null;
 
 function errorText(err) {
@@ -415,6 +415,20 @@ async function handleRelay(request) {
         if (!t.length) return { ok: true, data: { selection: null } };
         return v3Fetch(cfg, '/api/ext/pickup-selection?' + t.map(c => 't[]=' + encodeURIComponent(c)).join('&'));
     }
+    // 客人不取、等退回的標註（只標註，不擋）
+    if (request.type === 'refused:get') {
+        const t = codes(request.trackings);
+        if (!t.length) return { ok: true, refused: [] };
+        const r = await v3Fetch(cfg, '/api/ext/refused-parcels?' + t.map(c => 't[]=' + encodeURIComponent(c)).join('&'));
+        if (!r.ok) return r;
+        return { ok: true, refused: (Array.isArray(r.data && r.data.refused) ? r.data.refused : []).map(x => String((x && x.tracking) || '').toUpperCase()).filter(c => RELAY_CODE_RE.test(c)) };
+    }
+    if (request.type === 'refused:mark' || request.type === 'refused:cancel') {
+        const [tracking] = codes([request.tracking]);
+        if (!tracking) return { ok: false, error: 'bad_request' };
+        if (request.type === 'refused:cancel') return v3Fetch(cfg, '/api/ext/refused-parcels/cancel', { tracking });
+        return v3Fetch(cfg, '/api/ext/refused-parcels', { tracking, source: request.source === 'counter' ? 'counter' : 'kiosk' });
+    }
     if (request.type === 'pickup:release') {
         const t = codes(request.trackings);
         if (!t.length) return { ok: false, error: 'empty' };
@@ -508,7 +522,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         task = handleVisionAnalyze(request);
     } else if (request.type === 'v3:lookup') {
         task = handleV3Lookup(request);
-    } else if (request.type.startsWith('relay:') || request.type.startsWith('pickup:')) {
+    } else if (request.type.startsWith('relay:') || request.type.startsWith('pickup:') || request.type.startsWith('refused:')) {
         if (!sender.tab) return false;
         task = handleRelay(request);
     } else if (request.type.startsWith('lookup:')) {

@@ -176,6 +176,69 @@
     }
     let lastTrackings = [];
 
+    // ---- 客人不取、等退回：只標註，不擋掃描。每列一顆「標記不取」／已標記顯示紅標＋「取消標記」 ----
+    let refused = { key: '', set: new Set(), loaded: false };
+    function innermostRows() {
+        return [...document.querySelectorAll(ROW_SEL)].filter(row => !row.querySelector(ROW_SEL));
+    }
+    function paintRefused() {
+        if (!refused.loaded || !onCheckoutPage()) return;
+        for (const row of innermostRows()) {
+            const text = (row.textContent || '').toUpperCase();
+            const tn = lastTrackings.find(c => text.includes(c));
+            if (!tn) continue;
+            const on = refused.set.has(tn);
+            let box = row.querySelector('[data-spx-refuse-box]');
+            if (box && box.dataset.state === (on ? 'on' : 'off') && box.dataset.tn === tn) continue;
+            if (box) box.remove();
+            box = document.createElement('span');
+            box.dataset.spxRefuseBox = '1';
+            box.dataset.state = on ? 'on' : 'off';
+            box.dataset.tn = tn;
+            box.style.cssText = 'display:inline-flex;gap:6px;align-items:center;margin-left:8px;vertical-align:middle;text-decoration:none;';
+            if (on) {
+                const tag = document.createElement('span');
+                tag.textContent = '不取・等退回';
+                tag.style.cssText = 'padding:2px 8px;border-radius:6px;background:#b91c1c;color:#fff;font-size:12px;font-weight:900;';
+                box.append(tag);
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = on ? '取消標記' : '標記不取';
+            btn.title = on ? '客人改口要拿：拿掉「不取・等退回」標記' : '客人說這件不取、要等退回（只標註，仍可領取）';
+            btn.style.cssText = 'padding:1px 8px;border-radius:6px;border:1px solid ' + (on ? '#b91c1c;color:#b91c1c' : '#94a3b8;color:#475569') + ';background:#fff;font-size:12px;font-weight:700;cursor:pointer;';
+            btn.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); toggleRefused(tn); }, true);
+            btn.addEventListener('mousedown', ev => ev.stopPropagation(), true);
+            box.append(btn);
+            const cell = row.querySelector('td, .td-content, [class*="table-cell"]') || row;
+            cell.append(box);
+        }
+    }
+    async function toggleRefused(tn) {
+        const on = refused.set.has(tn);
+        if (!on) {
+            const UI = globalThis.SatUI;
+            const ok = UI && UI.confirm
+                ? await UI.confirm({ title: '標記「不取、等退回」？', body: '單號末四碼 ' + tn.slice(-4) + '。只是標註，之後客人要拿還是可以刷。', options: [{ key: '1', label: '標記不取', value: true, primary: true }, { key: '2', label: '取消', value: false }], cancelValue: false })
+                : window.confirm('標記這件「不取、等退回」？');
+            if (!ok) return;
+            refused.set.add(tn);
+        } else refused.set.delete(tn);
+        paintRefused();
+        const r = await send({ type: on ? 'refused:cancel' : 'refused:mark', tracking: tn, source: 'counter' });
+        if (!r || !r.ok) sayNow('標記沒有存到伺服器，請確認 v3 連線');
+    }
+    async function refreshRefused(key, trackings) {
+        if (key === refused.key) { paintRefused(); return; }
+        refused = { key, set: new Set(), loaded: false };
+        const r = await send({ type: 'refused:get', trackings });
+        if (refused.key !== key) return;
+        refused.loaded = true; // 查詢失敗也顯示「標記不取」按鈕
+        if (r && r.ok && Array.isArray(r.refused)) refused.set = new Set(r.refused);
+        paintRefused();
+        if (refused.set.size) sayNow(`有 ${refused.set.size} 件之前標記客人不取、等退回`);
+    }
+
     async function refreshPickup(key, trackings) {
         lastTrackings = trackings;
         if (key === pickup.key) { paintSkipped(); releaseButton(); return; }
@@ -290,6 +353,7 @@
         if (!parcels.length) {
             // 客人結束：收起「解除限制」
             if (pickup.key) { pickup = { key: '', unselected: new Set(), selectedCod: null, count: 0 }; releaseButton(); }
+            refused = { key: '', set: new Set(), loaded: false };
             if (lastSession.active) {
                 lastSession = { key: '', at: now, active: false };
                 scanned.clear();
@@ -300,6 +364,7 @@
         const key = taskKey(parcels.map(p => p.trackingNo));
         if (key !== lastSession.key) scanned.clear(); // 換客人
         refreshPickup(key, parcels.map(p => String(p.trackingNo).toUpperCase())).catch(() => {});
+        refreshRefused(key, parcels.map(p => String(p.trackingNo).toUpperCase())).catch(() => {});
         let items = new Map();
         if (showItems && typeof reader.readScsItems === 'function') {
             try { items = reader.readScsItems(document); } catch (e) { items = new Map(); }

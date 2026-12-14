@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "蝦皮自動化工具",
-    "version": "6.44.8",
+    "version": "6.44.9",
     "minimum_chrome_version": "111",
     "description": "蝦皮店到店門市輔助工具：報到機、自動叫號、自動下一步、結帳與裝箱語音播報、裸箱自動完成、自動刷取物流單與隔日寄件、TO 單與清單列印、收據批次列印、背景列印。僅限門市內部使用，安裝或更新後請重新載入網站。",
     "permissions": [

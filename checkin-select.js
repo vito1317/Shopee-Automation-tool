@@ -256,7 +256,11 @@
             '#sat-pick-overlay .sat-pick__btn{flex:0 1 340px;font-size:clamp(24px,3vw,38px);font-weight:900;padding:22px 12px;border:none;border-radius:10px;color:#fff;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.14);font-family:inherit}',
             '#sat-pick-overlay .sat-pick__btn--all{background:#e0871a}',
             '#sat-pick-overlay .sat-pick__btn--ok{background:#ed4d4d}',
-            '#sat-pick-overlay .sat-pick__btn:disabled{opacity:.35;cursor:not-allowed}'
+            '#sat-pick-overlay .sat-pick__btn:disabled{opacity:.35;cursor:not-allowed}',
+            '#sat-pick-overlay .sat-pick__refuse{margin-top:8px;padding:6px 12px;border-radius:8px;border:2px solid currentColor;background:transparent;color:inherit;font-weight:bold;font-size:clamp(13px,1.3vw,16px);cursor:pointer;font-family:inherit}',
+            '#sat-pick-overlay .sat-pick__tag{display:none;padding:3px 10px;border-radius:6px;background:#b91c1c;color:#fff;font-size:clamp(13px,1.3vw,16px);font-weight:900}',
+            '#sat-pick-overlay .sat-pick__card.is-refused{outline:4px solid #b91c1c;outline-offset:-4px}',
+            '#sat-pick-overlay .sat-pick__card.is-refused .sat-pick__tag{display:block}'
         ].join('');
         (document.head || document.documentElement).append(s);
     }
@@ -294,7 +298,36 @@
             const label = el('div', { className: 'sat-pick__label', textContent: '單號末四碼' });
             const code = el('div', { className: 'sat-pick__code', textContent: p.tracking.slice(-4) });
             const pay = el('div', { className: 'sat-pick__pay', textContent: p.cod ? `貨到付款 NT$${p.cod.toLocaleString()}` : '已付款' });
-            card.append(mark, label, code, pay);
+            // 「不取、等退回」只做標註：卡片標紅，仍然可以勾選領取
+            const tag = el('div', { className: 'sat-pick__tag', textContent: '不取・等退回' });
+            const refuseBtn = el('button', { type: 'button', className: 'sat-pick__refuse' });
+            const paintRefused = () => {
+                card.classList.toggle('is-refused', !!p.refused);
+                refuseBtn.textContent = p.refused ? '取消「不取」標記' : '這件不取（等退回）';
+            };
+            refuseBtn.addEventListener('click', async ev => {
+                ev.stopPropagation();
+                bump();
+                if (isDemo) { p.refused = !p.refused; paintRefused(); return; }
+                if (!p.refused) {
+                    const UI = globalThis.SatUI;
+                    const ok = UI && UI.confirm
+                        ? await UI.confirm({ title: '這件包裹不取、等退回？', body: '單號末四碼 ' + p.tracking.slice(-4) + '。櫃檯會看到這個標記；之後還是可以領。', options: [{ key: '1', label: '確定不取', value: true, primary: true }, { key: '2', label: '取消', value: false }], cancelValue: false })
+                        : true;
+                    keepOnTop();
+                    if (!ok || !overlay) return;
+                    p.refused = true;
+                    // 這次先不勾（客人還是可以點回來）
+                    if (chosen.has(p.tracking) && !single) card.click();
+                    sendMsg({ type: 'refused:mark', tracking: p.tracking, source: 'kiosk' });
+                } else {
+                    p.refused = false;
+                    sendMsg({ type: 'refused:cancel', tracking: p.tracking });
+                }
+                paintRefused();
+            });
+            paintRefused();
+            card.append(tag, mark, label, code, pay, refuseBtn);
             if (!single) {
                 card.addEventListener('click', () => {
                     if (chosen.has(p.tracking)) chosen.delete(p.tracking); else chosen.add(p.tracking);
@@ -333,6 +366,21 @@
             closeTimer = setTimeout(() => { save(all, new Set(all.map(p => p.tracking))); close(); }, AUTO_CLOSE_MS);
         };
         bump();
+    }
+
+    function sendMsg(m) {
+        return new Promise(res => {
+            try { chrome.runtime.sendMessage(m, x => { void chrome.runtime.lastError; res(x || { ok: false }); }); } catch (e) { res({ ok: false }); }
+        });
+    }
+    // 之前標過「不取、等退回」的包裹：勾選畫面自動標出來（查不到就算了，不影響流程）
+    async function markRefused(groups) {
+        const all = groups.flatMap(g => g.parcels);
+        if (!all.length) return;
+        const r = await Promise.race([sendMsg({ type: 'refused:get', trackings: all.map(p => p.tracking) }), new Promise(res => setTimeout(() => res({ ok: false }), 4000))]);
+        if (!r.ok || !Array.isArray(r.refused)) return;
+        const set = new Set(r.refused);
+        for (const p of all) if (set.has(p.tracking)) p.refused = true;
     }
 
     // ---- 查詢中：先把蝦皮包裹頁藏起來，蓋一層「讀取中」，免得客人先看到沒過濾的件數 ----
@@ -430,6 +478,7 @@
                 (s.orderKeys ? '｜報到單欄位：' + s.orderKeys : '') + (s.keys ? '｜包裹欄位：' + s.keys : ''));
             return;
         }
+        await markRefused(groups);
         // 只有一件：沒什麼好選的（設定可關）
         if (skipSingle && groups.reduce((s, g) => s + g.parcels.length, 0) === 1) {
             stopLoading();
