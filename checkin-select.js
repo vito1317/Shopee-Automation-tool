@@ -36,12 +36,26 @@
 
     const digits = s => String(s || '').replace(/\D/g, '');
 
+    // 查詢被蝦皮拒絕（HTTP 錯誤或 retcode≠0）＝這個帳號沒權限；記 6 小時，期間直接請櫃檯代查
+    let lookupDenied = false;
+    const DENIED_KEY = 'checkinLocalDeniedAt';
+    function localDeniedRecently() {
+        return new Promise(res => {
+            try { chrome.storage.local.get(DENIED_KEY, d => { void chrome.runtime.lastError; res(Date.now() - Number((d && d[DENIED_KEY]) || 0) < 6 * 3600 * 1000); }); }
+            catch (e) { res(false); }
+        });
+    }
+    function markLocalDenied() {
+        try { chrome.storage.local.set({ [DENIED_KEY]: Date.now() }); } catch (e) {}
+    }
+
     async function pendingRows(coNum) {
+        lookupDenied = false;
         const qs = new URLSearchParams({ sample_co_num: coNum, sort_name: 'storage_id' });
         const res = await fetch('/sp-api/point/collection/order/pending_collection/list?' + qs, { credentials: 'include', cache: 'no-store' });
-        if (!res.ok) { lastLookupNote = '逐件查詢 HTTP ' + res.status; return []; }
+        if (!res.ok) { lastLookupNote = '逐件查詢 HTTP ' + res.status; lookupDenied = res.status === 401 || res.status === 403; return []; }
         const j = await res.json();
-        if (!j || j.retcode !== 0) { lastLookupNote = '逐件查詢 retcode ' + (j && j.retcode) + (j && j.message ? '（' + String(j.message).slice(0, 40) + '）' : ''); return []; }
+        if (!j || j.retcode !== 0) { lookupDenied = true; lastLookupNote = '逐件查詢 retcode ' + (j && j.retcode) + (j && j.message ? '（' + String(j.message).slice(0, 40) + '）' : ''); return []; }
         const d = j.data;
         return (Array.isArray(d) ? d : (d && Array.isArray(d.list) ? d.list : [])).filter(r => r && typeof r === 'object');
     }
@@ -65,6 +79,7 @@
         for (const co of coNums.slice(0, MAX_LOOKUPS)) {
             let rows = [];
             try { rows = await pendingRows(co); } catch (e) { rows = []; }
+            if (lookupDenied) break;
             const mine = rows.filter(r => coNums.includes(String(r.co_num || '')));
             const bySuffix = rows.filter(r => suffix && digits(r.recipient_phone).slice(-3) === suffix);
             // sample_co_num 查的就是這位收件人的待取清單；對不到欄位時（報到機帳號回傳的欄位較少）整份採用
@@ -305,6 +320,7 @@
         overlay.append(box);
         (document.body || document.documentElement).append(overlay);
         try { document.documentElement.dataset.satPicking = '1'; } catch (e) {}
+        if (!isDemo) stopLoading();
         try { window.dispatchEvent(new CustomEvent('sat-pick-opened')); } catch (e) {}
         keepOnTop();
         if (!isDemo) diag('已顯示勾選畫面（' + all.length + ' 件）');
@@ -315,6 +331,50 @@
             closeTimer = setTimeout(() => { save(all, new Set(all.map(p => p.tracking))); close(); }, AUTO_CLOSE_MS);
         };
         bump();
+    }
+
+    // ---- 查詢中：先把蝦皮包裹頁藏起來，蓋一層「讀取中」，免得客人先看到沒過濾的件數 ----
+    let loadingTimer = null;
+    let loadingUntil = 0;
+    function ensureLoadingStyle() {
+        if (document.getElementById('sat-pick-loading-style')) return;
+        const s = document.createElement('style');
+        s.id = 'sat-pick-loading-style';
+        s.textContent = [
+            'html[data-sat-pick-loading] .sp-parcel-collection{visibility:hidden!important}',
+            '#sat-pick-loading{position:fixed;inset:0;z-index:2147483646;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;font-family:system-ui,"Noto Sans TC",sans-serif}',
+            '#sat-pick-loading .sat-pick-loading__spin{width:84px;height:84px;border-radius:50%;border:10px solid #e2e8f0;border-top-color:#ee4d2d;animation:sat-pick-spin .9s linear infinite}',
+            '#sat-pick-loading .sat-pick-loading__text{font-size:clamp(28px,3.6vw,46px);font-weight:900;color:#282828}',
+            '@keyframes sat-pick-spin{to{transform:rotate(360deg)}}'
+        ].join('');
+        (document.head || document.documentElement).append(s);
+    }
+    // maxMs：查詢中 30 秒；已查到、等客人驗證完時跟著等 3 分鐘
+    function startLoading(maxMs) {
+        ensureLoadingStyle();
+        loadingUntil = Date.now() + (maxMs || 30000);
+        try { document.documentElement.dataset.satPickLoading = '1'; } catch (e) {}
+        clearInterval(loadingTimer);
+        // 只有包裹頁真的出現時才蓋「讀取中」（驗證碼頁不擋）
+        loadingTimer = setInterval(() => {
+            if (Date.now() > loadingUntil) { stopLoading(); return; }
+            const page = document.querySelector('.sp-parcel-collection');
+            const want = !!page && page.getClientRects().length > 0 && !overlay;
+            let cover = document.getElementById('sat-pick-loading');
+            if (want && !cover) {
+                cover = el('div', { id: 'sat-pick-loading' }, [
+                    el('div', { className: 'sat-pick-loading__spin' }),
+                    el('div', { className: 'sat-pick-loading__text', textContent: '正在讀取您的包裹，請稍候…' })
+                ]);
+                (document.body || document.documentElement).append(cover);
+            } else if (!want && cover) cover.remove();
+        }, 150);
+    }
+    function stopLoading() {
+        clearInterval(loadingTimer); loadingTimer = null;
+        try { delete document.documentElement.dataset.satPickLoading; } catch (e) {}
+        const cover = document.getElementById('sat-pick-loading');
+        if (cover) cover.remove();
     }
 
     // 排查用：只記數量，不記電話、姓名、單號
@@ -340,9 +400,16 @@
         lastPhoneKey = key;
         lookupStats = { co: 0, rows: 0, mine: 0, used: 0, keys: '', orderKeys: '' };
         lastLookupNote = '';
+        startLoading();
         const groups = [];
-        for (const r of list.slice(0, 5)) {
-            try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
+        // 這台帳號之前查詢被拒（沒權限）：直接請櫃檯代查，不再白跑一輪
+        const denied = await localDeniedRecently();
+        if (!denied) {
+            for (const r of list.slice(0, 5)) {
+                try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
+                if (lookupDenied) break;
+            }
+            if (lookupDenied) markLocalDenied();
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
         if (!groups.some(g => g.parcels.length)) {
@@ -354,6 +421,7 @@
             }
         }
         if (!groups.some(g => g.parcels.length)) {
+            stopLoading();
             const s = lookupStats;
             diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的') +
                 '｜報到單 ' + s.co + ' 張、查回 ' + s.rows + ' 筆、對到 ' + s.mine + ' 筆' +
@@ -388,6 +456,17 @@
         });
     }
 
+    // 櫃檯代查用：不共用 lastLookupNote（同時查好幾張）
+    async function counterQuery(co) {
+        const qs = new URLSearchParams({ sample_co_num: co, sort_name: 'storage_id' });
+        const res = await fetch('/sp-api/point/collection/order/pending_collection/list?' + qs, { credentials: 'include', cache: 'no-store' });
+        if (!res.ok) return { co, rows: [], note: '櫃檯查詢 HTTP ' + res.status };
+        const j = await res.json();
+        if (!j || j.retcode !== 0) return { co, rows: [], note: '櫃檯查詢 retcode ' + (j && j.retcode) };
+        const d = j.data;
+        return { co, rows: (Array.isArray(d) ? d : (d && Array.isArray(d.list) ? d.list : [])).filter(x => x && typeof x === 'object'), note: '' };
+    }
+
     // 櫃檯電腦（不是報到機模式）：幫報到機代查。同一台電腦只有一個蝦皮分頁負責（Web Locks）
     async function counterLoop() {
         const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -402,10 +481,10 @@
             const out = [];
             let error = null;
             try {
-                for (const co of r.job.coNums) {
-                    lastLookupNote = '';
-                    const rows = await pendingRows(co);
-                    if (!rows.length && lastLookupNote) { error = lastLookupNote; continue; }
+                // 幾張報到單同時查
+                const results = await Promise.all(r.job.coNums.map(co => counterQuery(co).catch(() => ({ co, rows: [], note: '查詢錯誤' }))));
+                for (const { co, rows, note } of results) {
+                    if (!rows.length && note) { error = note; continue; }
                     const mine = rows.filter(x => String(x.co_num || '') === co);
                     for (const x of (mine.length ? mine : rows)) {
                         const tn = String(x.shipment_id || x.scan_tracking_number || '').toUpperCase().trim();
@@ -436,8 +515,9 @@
             return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
         });
         diag('查到 ' + groups.reduce((s, g) => s + g.parcels.length, 0) + ' 件，等驗證完成、進到包裹頁再顯示');
+        startLoading(3 * 60 * 1000);
         pendingTimer = setInterval(() => {
-            if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); diag('等了 3 分鐘都沒看到包裹頁（.sp-parcel-collection），取消勾選畫面'); return; }
+            if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); stopLoading(); diag('等了 3 分鐘都沒看到包裹頁（.sp-parcel-collection），取消勾選畫面'); return; }
             // 以包裹頁出現為準（驗證碼頁可能還留在頁面裡）
             if (onScreen('.sp-parcel-collection')) {
                 clearInterval(pendingTimer);
