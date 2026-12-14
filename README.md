@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.44.0
+# 蝦皮自動化工具 v6.44.1
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.44.0-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.44.1-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.44.1 更新說明
+
+- 報到機「讓客人勾選」：插件選單的報到機卡片會顯示最後一次的狀態（例如開關沒開、查不到逐件包裹、等不到包裹頁、已顯示），不用開 F12 就能排查。只記步驟和數量，不含個資。
 
 ## v6.44.0 更新說明
 

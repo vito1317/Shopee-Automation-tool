@@ -393,3 +393,17 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 })();
+
+// 報到機勾選包裹：顯示最後一次的狀態（排查用，只有步驟和數量）
+(function () {
+    const line = document.getElementById('checkinSelectDiag');
+    if (!line) return;
+    const show = (d) => {
+        if (!d || !d.text) { line.textContent = ''; return; }
+        const t = new Date(d.at);
+        const hhmm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+        line.textContent = '勾選包裹狀態（' + hhmm + '）：' + d.text;
+    };
+    chrome.storage.local.get('checkinSelectDiag', (r) => show(r && r.checkinSelectDiag));
+    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.checkinSelectDiag) show(ch.checkinSelectDiag.newValue); });
+})();

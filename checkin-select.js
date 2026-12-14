@@ -35,9 +35,9 @@
     async function pendingRows(coNum) {
         const qs = new URLSearchParams({ sample_co_num: coNum, sort_name: 'storage_id' });
         const res = await fetch('/sp-api/point/collection/order/pending_collection/list?' + qs, { credentials: 'include', cache: 'no-store' });
-        if (!res.ok) return [];
+        if (!res.ok) { lastLookupNote = '逐件查詢 HTTP ' + res.status; return []; }
         const j = await res.json();
-        if (!j || j.retcode !== 0) return [];
+        if (!j || j.retcode !== 0) { lastLookupNote = '逐件查詢 retcode ' + (j && j.retcode) + (j && j.message ? '（' + String(j.message).slice(0, 40) + '）' : ''); return []; }
         const d = j.data;
         return (Array.isArray(d) ? d : (d && Array.isArray(d.list) ? d.list : [])).filter(r => r && typeof r === 'object');
     }
@@ -231,7 +231,7 @@
         (document.head || document.documentElement).append(s);
     }
 
-    function show(groups) {
+    function show(groups, isDemo) {
         close();
         const all = groups.flatMap(g => g.parcels);
         if (!all.length) return;
@@ -294,7 +294,7 @@
         try { document.documentElement.dataset.satPicking = '1'; } catch (e) {}
         try { window.dispatchEvent(new CustomEvent('sat-pick-opened')); } catch (e) {}
         keepOnTop();
-        log('顯示勾選畫面', all.length, '件');
+        if (!isDemo) diag('已顯示勾選畫面（' + all.length + ' 件）');
         refresh();
         // 客人走掉沒選：當作全部都拿
         const bump = () => {
@@ -306,15 +306,21 @@
 
     // 排查用：只記數量，不記電話、姓名、單號
     const log = (...a) => { try { console.info('[報到選件]', ...a); } catch (e) {} };
+    // 最後狀態存到本機，插件選單的報到機卡片會顯示（只有步驟和數量，沒有個資）
+    function diag(text) {
+        log(text);
+        try { chrome.storage.local.set({ checkinSelectDiag: { text: String(text), at: Date.now() } }); } catch (e) {}
+    }
+    let lastLookupNote = '';
 
     window.addEventListener('spx-ext-check-phone', async e => {
-        if (!enabled) { log('收到報到資料，但「報到機：讓客人勾選」開關沒開'); return; }
+        if (!enabled) { diag('收到報到資料，但「讓客人勾選」開關沒開（或報到機模式沒開）'); return; }
         let j;
         try { j = JSON.parse(e.detail); } catch (err) { log('報到資料不是 JSON'); return; }
-        if (!j || j.retcode !== 0 || !j.data) { log('蝦皮回應 retcode', j && j.retcode); return; }
+        if (!j || j.retcode !== 0 || !j.data) { diag('蝦皮查手機回應 retcode ' + (j && j.retcode)); return; }
         const list = Array.isArray(j.data.check_in_list) ? j.data.check_in_list : [];
         log('收件人數', list.length, '欄位', Object.keys(j.data).join(','));
-        if (!list.length) return;
+        if (!list.length) { diag('收到報到資料，但收件人數 0'); return; }
         const key = list.map(r => (r.check_in_order_list || []).map(o => o && o.co_num).join(',')).join('|');
         if (key === lastPhoneKey && overlay) return;
         lastPhoneKey = key;
@@ -323,6 +329,10 @@
             try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
+        if (!groups.some(g => g.parcels.length)) {
+            diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的'));
+            return;
+        }
         currentGroups = groups;
         showAfterVerify(groups);
     });
@@ -339,9 +349,9 @@
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
         });
-        log('等驗證身分完成、進到包裹頁再顯示');
+        diag('查到 ' + groups.reduce((s, g) => s + g.parcels.length, 0) + ' 件，等驗證完成、進到包裹頁再顯示');
         pendingTimer = setInterval(() => {
-            if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); log('等太久，取消勾選畫面'); return; }
+            if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); diag('等了 3 分鐘都沒看到包裹頁（.sp-parcel-collection），取消勾選畫面'); return; }
             // 以包裹頁出現為準（驗證碼頁可能還留在頁面裡）
             if (onScreen('.sp-parcel-collection')) {
                 clearInterval(pendingTimer);
@@ -349,7 +359,7 @@
             }
         }, 300);
     }
-    log('已載入，開關', enabled ? '開' : '（讀取中）');
+    setTimeout(() => diag('已載入於 ' + location.pathname + '，開關' + (enabled ? '開' : '關')), 1500);
 
     // 插件設定頁的「預覽」：用假包裹顯示勾選畫面（不查蝦皮、不送 v3）
     try {
@@ -359,7 +369,7 @@
                 { tracking: 'TW0000000001234', cod: 350 },
                 { tracking: 'TW0000000005678', cod: 0 },
                 { tracking: 'SPXTW00000009012', cod: 129 }
-            ] }]);
+            ] }], true);
             demo = true;
         });
     } catch (e) {}
