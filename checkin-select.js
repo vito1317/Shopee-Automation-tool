@@ -307,12 +307,17 @@
     function showAfterVerify(groups) {
         clearInterval(pendingTimer);
         const started = Date.now();
-        const visible = (sel) => [...document.querySelectorAll(sel)].some(el => el.offsetParent !== null || el.getClientRects().length > 0);
+        // 「真的在螢幕上」才算：其他插件會把驗證碼頁移到螢幕外（left:-9999px）而不是關掉
+        const onScreen = (sel) => [...document.querySelectorAll(sel)].some(el => {
+            if (!(el.offsetParent !== null || el.getClientRects().length > 0)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+        });
         log('等驗證身分完成、進到包裹頁再顯示');
         pendingTimer = setInterval(() => {
             if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); log('等太久，取消勾選畫面'); return; }
-            if (visible('.sp-check-in-pin-verification')) return; // 還在驗證
-            if (visible('.sp-parcel-collection')) {
+            // 以包裹頁出現為準（驗證碼頁可能還留在頁面裡）
+            if (onScreen('.sp-parcel-collection')) {
                 clearInterval(pendingTimer);
                 show(groups);
             }

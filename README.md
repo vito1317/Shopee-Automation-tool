@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.43.10
+# 蝦皮自動化工具 v6.43.11
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.43.10-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.43.11-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.43.11 更新說明
+
+- 修正報到機同時裝「SPX Point 多功能插件」時，驗證完不會跳出勾選包裹：該插件把驗證碼頁移到螢幕外而不是關掉，改成以包裹頁真的出現在螢幕上為準。
 
 ## v6.43.10 更新說明
 
