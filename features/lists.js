@@ -2,15 +2,15 @@
  * features/lists.js — 清單列印與資訊（U4-lists）
  *
  * 功能（全部只對 SPX 發 GET；列印走 SatPrint：Turtle html_str 或瀏覽器列印）：
- *   lists.pageList       取件查詢／退貨取件：列印本頁清單（#sat-print-page-list）       featurePrintPageList
- *   lists.overdueSc      取件查詢頁：列印逾期清單（#sat-print-overdue）                 featurePrintOverdueList
- *   lists.overdueStorage 儲位頁：列印逾期清單（#sat-print-overdue）                     featurePrintOverdueList
- *   lists.cabinetStorage 儲位頁：全部櫃位清單（#sat-print-all-cabinets）＋子儲位列「清單」 featurePrintCabinetList
- *   lists.cabinetView    子儲位檢視頁：列印本櫃清單／本區逾期清單（fab，L-M1）          featurePrintCabinetList
- *   lists.missedScan     儲位頁：漏刷檢查（#sat-missed-scan）                           featureMissedScanCheck
- *   lists.subLabelStorage 儲位頁：子儲位列「列印貼紙」                                    featureSubAreaLabels
- *   lists.subLabelView   子儲位檢視頁：本櫃全部貼紙（fab）                               featureSubAreaLabels
- *   lists.overviewCard   門市即時資訊：盤點資訊卡（#sat-overview-card）                 featurePointOverviewCard
+ *   lists.pageList       取件查詢／退貨取件：「列印頁面包裹清單」（#sat-print-page-list，工具列下拉選單右邊）  featurePrintPageList
+ *   lists.overdueSc      取件查詢頁：「列印逾期包裹清單」（#sat-print-overdue）                        featurePrintOverdueList
+ *   lists.overdueStorage 儲位頁「逾期」分頁：「列印逾期包裹清單」（#sat-print-overdue）                 featurePrintOverdueList
+ *   lists.cabinetStorage 儲位頁「門市即時資訊」分頁：全部櫃位清單（#sat-print-all-cabinets）＋子儲位列「清單」 featurePrintCabinetList
+ *   lists.cabinetView    子儲位檢視頁：「列印該櫃所有包裹清單」（.pro-filter-btn-wrapper；找不到 → fab）   featurePrintCabinetList
+ *   lists.missedScan     儲位頁「門市即時資訊」分頁：「檢查漏刷包裹（僅週X盤點用）」橘色按鈕＋整頁結果畫面 featureMissedScanCheck
+ *   lists.subLabelStorage 儲位頁：子儲位列橘色「全印」（印過變藍色「重印」）                             featureSubAreaLabels
+ *   lists.subLabelView   子儲位檢視頁：「本櫃全部貼紙」（.pro-filter-btn-wrapper；找不到 → fab）          featureSubAreaLabels
+ *   lists.overviewCard   門市即時資訊：盤點資訊卡（#sat-overview-card，.info-grid-cards 第 4 欄）           featurePointOverviewCard
  *   lists.tableSort      取件查詢：表頭排序                                               featureTableSort
  *
  * 規則：
@@ -144,29 +144,77 @@
     );
   }
 
-  // ---------- 對話框（自己的 modal，沿用 content.css 的 .sat-confirm 樣式） ----------
+  // ---------- 樣式（SPX 原生 ssc-button／訊息框的外觀；:where() 零權重，SPX 自己的 .ssc-button 樣式優先） ----------
+  const LISTS_CSS =
+    ':where(.sat-lists-btn,.sat-lists-dlgbtn){box-sizing:border-box;height:32px;padding:0 16px;border:1px solid #d8dce3;border-radius:4px;background:#fff;color:#303844;font:14px/30px var(--sat-font,sans-serif);cursor:pointer;white-space:nowrap}' +
+    ':where(.sat-lists-btn){margin-left:16px}' +
+    ':where(.sat-lists-btn,.sat-lists-dlgbtn):disabled{opacity:.5;cursor:default}' +
+    ':where(.sat-lists-dlgbtn.ssc-btn-type-primary){background:#ee4d2d;border-color:#ee4d2d;color:#fff}' +
+    '.sat-lists-dialog .sat-lists-dlgbtn+.sat-lists-dlgbtn{margin-left:10px}' +
+    '.sat-lists-big{height:80px;font-size:18px;font-weight:bold;margin-left:20px}';
+  function ensureStyle() {
+    if (doc.getElementById('sat-lists-style')) return;
+    const st = mk('style');
+    st.id = 'sat-lists-style';
+    st.textContent = LISTS_CSS;
+    (doc.head || doc.documentElement).appendChild(st);
+  }
+  const CLOSE_PATH = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
+  const CHECK_PATH = 'M8 1a7 7 0 110 14A7 7 0 018 1zm3.15 4.93L7.1 9.98 4.85 7.73a.5.5 0 10-.7.71l2.6 2.6c.19.2.5.2.7 0l4.4-4.4a.5.5 0 00-.7-.71z';
+  function svgIcon(d, size, color, viewBox) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', viewBox || '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('fill', color || 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    const p = doc.createElementNS(NS, 'path');
+    p.setAttribute('fill-rule', 'evenodd');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+    return svg;
+  }
+
+  // ---------- 對話框（SPX 訊息框外觀：400px、標題 20px、右上角 ×、按鈕靠右「主要在前、取消在後」） ----------
   let openDlg = null;
   function closeDialog(v) {
     if (openDlg) openDlg.finish(v === undefined ? null : v);
   }
   function dialog(cfg) {
     closeDialog(null);
+    ensureStyle();
     const overlay = mk('div', 'sat-confirm-overlay sat-lists-overlay');
     overlay.id = 'sat-lists-dialog';
-    const box = mk('div', 'sat-confirm sat-lists-dialog');
+    overlay.style.background = 'rgba(0,0,0,.35)';
+    const box = mk('div', 'sat-lists-dialog');
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
-    box.style.maxWidth = 'min(94vw, 680px)';
-    box.style.maxHeight = '86vh';
-    box.style.overflow = 'auto';
-    if (cfg.title) box.appendChild(mk('div', 'sat-confirm__title', cfg.title));
-    const body = mk('div', 'sat-confirm__body');
+    box.style.cssText =
+      'position:relative;box-sizing:border-box;width:' + (cfg.width || '400px') + ';max-width:94vw;max-height:88vh;display:flex;flex-direction:column;background:#fff;border-radius:4px;box-shadow:0 1px 8px 0 rgba(0,0,0,.12);color:#303844;font:14px/20px var(--sat-font,sans-serif);word-break:break-word';
+    const head = mk('div', 'sat-lists-dialog__header');
+    head.style.cssText = 'position:relative;padding:24px;line-height:24px;flex:none';
+    const title = mk('div', 'sat-confirm__title sat-lists-dialog__title', cfg.title || '');
+    title.style.cssText = 'width:calc(100% - 32px);font-size:20px;font-weight:500;color:#303844;margin:0';
+    head.appendChild(title);
+    const x = mk('button', 'sat-lists-dialog__close');
+    x.type = 'button';
+    x.setAttribute('aria-label', '關閉');
+    x.style.cssText = 'position:absolute;top:50%;right:16px;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:16px;background:transparent;color:#959ba4;cursor:pointer;padding:0';
+    x.appendChild(svgIcon(CLOSE_PATH, 24));
+    head.appendChild(x);
+    box.appendChild(head);
+    const body = mk('div', 'sat-confirm__body sat-lists-dialog__body');
+    body.style.cssText = 'position:relative;padding:0 24px;overflow:auto;flex:1 1 auto';
     (cfg.body || []).forEach((b) => {
       if (b == null) return;
-      body.appendChild(typeof b === 'object' && b.nodeType ? b : mk('p', 'sat-confirm__line', b));
+      const n = typeof b === 'object' && b.nodeType ? b : mk('p', 'sat-confirm__line', b);
+      if (!n.style.margin) n.style.margin = '0 0 4px';
+      body.appendChild(n);
     });
     box.appendChild(body);
-    const btns = mk('div', 'sat-confirm__buttons');
+    const btns = mk('div', 'sat-confirm__buttons sat-lists-dialog__footer');
+    btns.style.cssText = 'display:flex;justify-content:flex-end;align-items:center;padding:24px;margin:0;flex:none';
     let resolveFn;
     const p = new Promise((r) => (resolveFn = r));
     const state = {
@@ -178,8 +226,12 @@
         resolveFn(v);
       },
     };
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.finish(null);
+    });
     (cfg.buttons || [{ label: '關閉', value: null }]).forEach((o) => {
-      const b = mk('button', 'sat-confirm__btn' + (o.primary ? ' sat-confirm__btn--primary' : ''), o.label);
+      const b = mk('button', 'ssc-button sat-lists-dlgbtn' + (o.primary ? ' ssc-btn-type-primary sat-lists-dlgbtn--primary' : ''), o.label);
       b.type = 'button';
       if (o.id) b.id = o.id;
       b.addEventListener('click', (e) => {
@@ -202,7 +254,7 @@
     overlay.addEventListener('click', (e) => e.stopPropagation());
     openDlg = state;
     (doc.body || doc.documentElement).appendChild(overlay);
-    const primary = btns.querySelector('.sat-confirm__btn--primary') || btns.firstChild;
+    const primary = btns.querySelector('.sat-lists-dlgbtn--primary') || btns.firstChild;
     if (primary && primary.focus) {
       try {
         primary.focus({ preventScroll: true });
@@ -336,7 +388,7 @@
       probeState.textContent = 'HTML 列印測試：' + ({ ok: '成功', fail: '失敗', unknown: '未測試' }[st] || st);
     };
     showProbe();
-    const tb = mk('button', 'sat-btn sat-lists-probe-btn', '測試 HTML 列印');
+    const tb = mk('button', 'ssc-button sat-lists-dlgbtn sat-lists-probe-btn', '測試 HTML 列印');
     tb.type = 'button';
     tb.style.marginLeft = '8px';
     tb.addEventListener('click', async (e) => {
@@ -361,11 +413,15 @@
     const ac = linkedAbort(ctx);
     let el = doc.getElementById('sat-lists-progress');
     if (el) el.remove();
+    ensureStyle();
     el = mk('div', 'sat-lists-progress');
     el.id = 'sat-lists-progress';
-    el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:var(--sat-z-panel,9000);background:#fff;color:#222;border:1px solid #ee4d2d;border-radius:8px;padding:8px 12px;font:14px/1.4 var(--sat-font,sans-serif);box-shadow:0 2px 8px rgba(0,0,0,.2);display:flex;gap:10px;align-items:center';
+    // SPX 頂端訊息（ssc-message）的樣子：置中白底、綠色勾勾
+    el.style.cssText = 'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:var(--sat-z-modal,100000);background:#fff;color:#303844;border-radius:4px;padding:10px 16px;font:14px/20px var(--sat-font,sans-serif);box-shadow:0 4px 16px rgba(0,0,0,.12);display:flex;gap:8px;align-items:center;max-width:80vw';
+    el.appendChild(svgIcon(CHECK_PATH, 18, '#1ea05c', '0 0 16 16'));
     const label = mk('span', 'sat-lists-progress__text', title);
-    const stop = mk('button', 'sat-btn sat-lists-stop', '停止');
+    const stop = mk('button', 'ssc-button sat-lists-dlgbtn sat-lists-stop', '停止');
+    stop.style.marginLeft = '8px';
     stop.type = 'button';
     stop.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -461,15 +517,36 @@
       },
     };
   }
-  // 取件查詢頁：.batch-actions-btn 所在 dropdown 根元素前面；沒有 → .content-container 第一個子元素前面；都沒有 → fab
-  function scSlot() {
+  // 取件查詢頁／儲位逾期頁：跟原插件一樣放在工具列下拉選單（.ssc-pro-table-tool-btn-wrap > span > .ssc-dropdown，
+  // 或 .batch-actions-btn 所在的 dropdown）的右邊；按鈕集中在我們自己的 #sat-sc-inline，依 order 排序。
+  // 都沒有 → .content-container 第一個子元素前面的 .sat-toolbar；再沒有 → fab
+  function dropdownAnchor() {
+    const dd = doc.querySelector('.ssc-pro-table-tool-btn-wrap > span > .ssc-dropdown');
+    if (dd) return dd;
     const exp = doc.querySelector('.batch-actions-btn');
-    if (exp) {
-      const anchor = exp.closest('.s-dropdown, .ssc-dropdown') || exp;
+    return exp ? exp.closest('.s-dropdown, .ssc-dropdown') || exp : null;
+  }
+  function sortByOrder(box) {
+    const kids = Array.from(box.children);
+    const sorted = kids.slice().sort((x, y) => Number(x.dataset.satOrder || 0) - Number(y.dataset.satOrder || 0));
+    if (sorted.some((k, i) => k !== kids[i])) sorted.forEach((k) => box.appendChild(k));
+  }
+  function scSlot() {
+    const anchor = dropdownAnchor();
+    if (anchor && anchor.parentNode) {
       return {
         insert(btn) {
-          if (btn.nextElementSibling === anchor || (btn.parentNode === anchor.parentNode && btn.compareDocumentPosition(anchor) & 4)) return;
-          anchor.parentNode.insertBefore(btn, anchor);
+          let box = doc.getElementById('sat-sc-inline');
+          if (!box) {
+            box = mk('span', 'sat-sc-inline');
+            box.id = 'sat-sc-inline';
+            box.style.cssText = 'display:inline-flex;align-items:center;vertical-align:middle';
+          }
+          if (box.previousElementSibling !== anchor) anchor.after(box);
+          if (btn.parentNode !== box) {
+            box.appendChild(btn);
+            sortByOrder(box);
+          }
         },
       };
     }
@@ -484,21 +561,61 @@
             bar.id = 'sat-sc-actions';
             cc.insertBefore(bar, cc.firstElementChild);
           }
-          if (btn.parentNode !== bar) bar.appendChild(btn);
+          if (btn.parentNode !== bar) {
+            bar.appendChild(btn);
+            sortByOrder(bar);
+          }
         },
       };
     }
     return null;
   }
+  // 儲位逾期分頁：先找工具列下拉選單（原插件的位置），找不到再用儲位頁的 .action-wrapper
+  function failedSlot() {
+    return dropdownAnchor() ? scSlot() : storageSlot();
+  }
+  // 子儲位檢視頁：.pro-filter-btn-wrapper（搜尋／重設按鈕那一排）最後面；沒有 → fab
+  function viewSlot() {
+    const wrap = doc.querySelector('.pro-filter-btn-wrapper');
+    if (!wrap) return null;
+    return {
+      insert(btn) {
+        if (btn.parentNode !== wrap) {
+          wrap.appendChild(btn);
+          const ours = Array.from(wrap.children).filter((c) => c.dataset && c.dataset.satOrder != null);
+          ours.sort((x, y) => Number(x.dataset.satOrder) - Number(y.dataset.satOrder)).forEach((c) => wrap.appendChild(c));
+        }
+      },
+    };
+  }
+  // 儲位頁目前的分頁：'overview'（門市即時資訊）／'failed'（逾期）／'other'；判斷不出來 → null（全部按鈕都顯示）
+  function storageTab() {
+    const key = new URLSearchParams(root.location.search).get('tabKey');
+    if (key) return /^Collection_Failed$/i.test(key) ? 'failed' : /^Overview$/i.test(key) ? 'overview' : 'other';
+    const f = doc.querySelector('.tabs-container .ssc-tabs-tab-focused, .ssc-tabs-tab-focused');
+    const t = f ? txt(f) : '';
+    if (!t) return null;
+    if (/逾期|Collection Failed/i.test(t)) return 'failed';
+    if (/門市即時資訊|Overview/i.test(t)) return 'overview';
+    return 'other';
+  }
+  const onTab = (want) => () => {
+    const t = storageTab();
+    return t == null || t === want;
+  };
   function removeIfEmpty(id) {
     const el = doc.getElementById(id);
     if (el && !el.children.length) el.remove();
   }
   function actionButton(ctx, opts) {
-    const slotFn = opts.scope === 'sc' ? scSlot : storageSlot;
-    const btn = ctx.el(mk('button', 'sat-btn sat-lists-btn', opts.label));
+    ensureStyle();
+    const slotFn = { sc: scSlot, failed: failedSlot, view: viewSlot }[opts.scope] || storageSlot;
+    const btn = ctx.el(mk('button', 'ssc-button sat-lists-btn', opts.label));
     btn.type = 'button';
     btn.id = opts.id;
+    btn.dataset.satOrder = String(opts.order || 0);
+    if (opts.title) btn.title = opts.title;
+    if (opts.style) btn.style.cssText = opts.style;
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -507,6 +624,14 @@
     let fab = null;
     let allowFab = false;
     function place() {
+      if (opts.when && !opts.when()) {
+        if (fab) {
+          root.SatUI.removeFab(opts.id);
+          fab = null;
+        }
+        if (btn.isConnected) btn.remove();
+        return;
+      }
       const slot = slotFn();
       if (slot) {
         if (fab) {
@@ -530,6 +655,7 @@
       setTimeout(() => {
         removeIfEmpty('sat-toolbar-lists');
         removeIfEmpty('sat-sc-actions');
+        removeIfEmpty('sat-sc-inline');
       }, 0);
     });
     return {
@@ -540,11 +666,6 @@
         if (fab) fab.textContent = t;
       },
     };
-  }
-  function viewFab(ctx, id, label, onClick, order) {
-    const b = root.SatUI.fab(id, label, () => onClick(b), { order: order || 0 });
-    ctx.cleanup(() => root.SatUI.removeFab(id));
-    return b;
   }
   // 同一個功能同時只跑一個工作；按鈕在執行期間 disabled
   function guarded(fn) {
@@ -608,9 +729,10 @@
   // LI1 取件查詢：列印本頁清單
   // ==================================================================
   const SC_PATHS = [P.COLLECTION, P.RETURN_COLLECTION, P.ADMIN_COLLECTION, P.ADMIN_RETURN_COLLECTION];
+  // 欄位順序跟原插件的「包裹清單」一樣：末五碼、櫃位、末三碼、姓名
   const PAGE_COLS = [
-    { key: 'storage_id', label: '櫃位' },
     { key: 'ship5', label: '末五碼' },
+    { key: 'storage_id', label: '櫃位' },
     { key: 'p3', label: '末三碼' },
     { key: 'name', label: '姓名' },
   ];
@@ -654,15 +776,16 @@
         const run = guarded(async () => {
           const got = pageListRows(lastEvt);
           if (!got.rows.length) return toast('本頁沒有包裹', 'info');
-          const title = (got.isReturn ? '退貨取件清單' : '取件清單') + '（第 ' + got.pageNo + ' 頁）';
+          const title = (got.isReturn ? '賣家取件包裹清單' : '包裹清單') + '（第 ' + got.pageNo + ' 頁）';
           const mapRow = (r) => ({ storage_id: r.storage_id || '', ship5: L.last5(r.shipment_id), p3: r.phone_last3 || '', name: r.recipient_name || '' });
           const sortSel = radioGroup('page-sort', [
             { value: 'storage', label: '依櫃位' },
             { value: 'screen', label: '依畫面順序' },
           ], 'storage');
           const ans = await dialog({
-            title: '列印本頁清單',
-            body: ['共 ' + got.rows.length + ' 筆（資料來源：' + (got.src === 'hook' ? 'SPX 回應' : '畫面表格') + '）', sortSel, previewTable(L.sortByStorage(got.rows).map(mapRow), PAGE_COLS, 5), printOptions('list53')],
+            title: '列印頁面包裹清單',
+            width: '520px',
+            body: ['確認印出本頁面所有包裹清單嗎？', '本頁共 ' + got.rows.length + ' 件（資料來源：' + (got.src === 'hook' ? 'SPX 回應' : '畫面表格') + '）', sortSel, previewTable(L.sortByStorage(got.rows).map(mapRow), PAGE_COLS, 5), printOptions('list53')],
             buttons: [
               { label: '列印', value: () => sortSel.value(), primary: true, id: 'sat-lists-do-print' },
               { label: '取消', value: null },
@@ -674,7 +797,7 @@
           const r = await doPrint(ctx, { kind: 'list53', title, pages });
           if (r.ok) toast('已送出列印：' + title, 'success');
         });
-        actionButton(ctx, { id: 'sat-print-page-list', label: '列印本頁清單', scope: 'sc', onClick: (b) => run(b), order: 10 });
+        actionButton(ctx, { id: 'sat-print-page-list', label: '列印頁面包裹清單', title: '列印本頁面所有包裹清單', scope: 'sc', onClick: (b) => run(b), order: 10 });
       },
     });
   }
@@ -682,11 +805,12 @@
   // ==================================================================
   // LI2 逾期清單
   // ==================================================================
+  // 欄位順序跟原插件的逾期清單一樣：末五碼、姓名、末三碼、儲位；最後保留我們原本就有的「天」「類」
   const OVERDUE_COLS = [
-    { key: 'storage_id', label: '櫃位' },
     { key: 'ship5', label: '末五碼' },
-    { key: 'p3', label: '末三碼' },
     { key: 'name', label: '姓名' },
+    { key: 'p3', label: '末三碼' },
+    { key: 'storage_id', label: '儲位' },
     { key: 'days', label: '天' },
     { key: 'kindLabel', label: '類' },
   ];
@@ -743,17 +867,25 @@
       }));
       const nb = merged.filter((r) => r.kind === 'buyer').length;
       const ans = await dialog({
-        title: '逾期清單',
-        body: ['買家 ' + nb + ' 筆、退貨 ' + (merged.length - nb) + ' 筆（近 ' + (s.overdueWindowDays || 90) + ' 天進店）', warn ? warnLine(warn) : null, previewTable(rows, OVERDUE_COLS, 5), printOptions('list53')],
+        title: '共有 ' + merged.length + ' 件逾期',
+        width: '520px',
+        body: [
+          '確認印出所有逾期包裹清單嗎？',
+          '目前待退回包裹共 ' + merged.length + ' 件（買家 ' + nb + '／退貨 ' + (merged.length - nb) + '，近 ' + (s.overdueWindowDays || 90) + ' 天進店）',
+          warn ? warnLine(warn) : null,
+          previewTable(rows, OVERDUE_COLS, 5),
+          printOptions('list53'),
+        ],
         buttons: [
           { label: '列印', value: true, primary: true, id: 'sat-lists-do-print' },
           { label: '取消', value: null },
         ],
       });
       if (!ans) return;
-      const pages = L.buildListPages({ title: '逾期清單', subtitle: '買家 ' + nb + '／退貨 ' + (merged.length - nb), columns: OVERDUE_COLS, rows });
-      const r = await doPrint(ctx, { kind: 'list53', title: '逾期清單', pages });
-      if (r.ok) toast('逾期清單已送出列印', 'success');
+      const ptitle = '逾期待退回包裹清單';
+      const pages = L.buildListPages({ title: ptitle, subtitle: '共 ' + merged.length + ' 件（買家 ' + nb + '／退貨 ' + (merged.length - nb) + '）', columns: OVERDUE_COLS, rows });
+      const r = await doPrint(ctx, { kind: 'list53', title: '逾期待退回包裹，共' + merged.length + '件', pages });
+      if (r.ok) toast('逾期待退回包裹清單已送出列印', 'success');
     } finally {
       panel.done();
       root.SatRouter.setBusy('lists', false);
@@ -762,7 +894,8 @@
   function registerOverdue() {
     [
       { id: 'lists.overdueSc', re: R.SC_LIST, scope: 'sc' },
-      { id: 'lists.overdueStorage', re: R.STORAGE, scope: 'storage' },
+      // 儲位頁：原插件只在「逾期」分頁顯示
+      { id: 'lists.overdueStorage', re: R.STORAGE, scope: 'failed', when: onTab('failed') },
     ].forEach((d) =>
       root.SatRouter.register({
         id: d.id,
@@ -770,7 +903,7 @@
         enabled: (s) => isOn(s, 'featurePrintOverdueList'),
         enter(ctx) {
           const run = guarded(() => runOverdue(ctx));
-          actionButton(ctx, { id: 'sat-print-overdue', label: '列印逾期清單', scope: d.scope, onClick: (b) => run(b), order: 20 });
+          actionButton(ctx, { id: 'sat-print-overdue', label: '列印逾期包裹清單', title: '列印所有逾期的包裹清單', scope: d.scope, when: d.when, onClick: (b) => run(b), order: 20 });
         },
       })
     );
@@ -908,16 +1041,23 @@
     });
     return out;
   }
-  function ensureRowLinks(cls, label, onClick) {
+  // look：可選 {label(info), style(info), title} — 子儲位貼紙用原插件的橘色「全印」按鈕，印過變藍色「重印」
+  function ensureRowLinks(cls, label, onClick, look) {
     expandRows().forEach((row) => {
       if (row.disabled || !row.info) return; // L4：disabled 的 Print QR Code 列略過
       if (row.action.querySelector('.' + cls)) return;
-      const a = mk('a', 'sat-row-link ' + cls, label);
+      const a = mk(look ? 'button' : 'a', 'sat-row-link ' + cls, look ? look.label(row.info) : label);
       a.setAttribute('role', 'button');
       a.tabIndex = 0;
-      a.style.marginLeft = '8px';
-      a.style.cursor = 'pointer';
-      a.style.color = '#ee4d2d';
+      if (look) {
+        a.type = 'button';
+        a.style.cssText = look.style(row.info);
+        if (look.title) a.title = look.title;
+      } else {
+        a.style.marginLeft = '8px';
+        a.style.cursor = 'pointer';
+        a.style.color = '#ee4d2d';
+      }
       a.dataset.satStorage = row.info.storageId;
       const info = row.info;
       a.addEventListener('click', (e) => {
@@ -1026,6 +1166,7 @@
     return { sub_area_id: q.get('id'), storage_id: q.get('storage_id') || '' };
   }
 
+  let cabinetViewBtn = null;
   function registerCabinet() {
     root.SatRouter.register({
       id: 'lists.cabinetStorage',
@@ -1033,7 +1174,7 @@
       enabled: (s) => isOn(s, 'featurePrintCabinetList'),
       enter(ctx) {
         const runAll = guarded(() => runAllCabinets(ctx));
-        actionButton(ctx, { id: 'sat-print-all-cabinets', label: '列印全部櫃位清單', scope: 'storage', onClick: (b) => runAll(b), order: 30 });
+        actionButton(ctx, { id: 'sat-print-all-cabinets', label: '列印全部櫃位清單', title: '逐櫃列印所有櫃位的包裹清單', scope: 'storage', when: onTab('overview'), onClick: (b) => runAll(b), order: 30 });
         const runOne = guarded(async (a, info) => {
           const hit = await resolveSubArea(info, ctx.signal);
           if (!hit) return toast('找不到子儲位 ' + info.storageId, 'error');
@@ -1056,12 +1197,15 @@
           const t = viewTarget();
           return t ? runCabinet(ctx, t) : undefined;
         });
-        viewFab(ctx, 'sat-print-cabinet', t0.collectionFailed ? '列印本區逾期清單' : '列印本櫃清單', (b) => run(b), 10);
+        // 原插件的位置與文字：搜尋列按鈕那排（.pro-filter-btn-wrapper）的「列印該櫃所有包裹清單」
+        const label = (t) => (t.collectionFailed ? '列印本區逾期包裹清單' : '列印該櫃所有包裹清單');
+        const ab = actionButton(ctx, { id: 'sat-print-cabinet', label: label(t0), title: '列印這一櫃的所有包裹清單', scope: 'view', onClick: (b) => run(b), order: 10 });
+        ctx.cleanup(() => (cabinetViewBtn = null));
+        cabinetViewBtn = { ab, label };
       },
-      onRoute(url, ctx) {
+      onRoute() {
         const t = viewTarget();
-        const b = doc.getElementById('sat-fab-sat-print-cabinet');
-        if (b && t) b.textContent = t.collectionFailed ? '列印本區逾期清單' : '列印本櫃清單';
+        if (cabinetViewBtn && t) cabinetViewBtn.ab.setLabel(cabinetViewBtn.label(t));
       },
     });
   }
@@ -1069,11 +1213,12 @@
   // ==================================================================
   // LI4 漏刷檢查
   // ==================================================================
+  // 列印欄位跟原插件的漏刷清單一樣：末五碼、櫃位、末三碼、姓名
   const MISSED_COLS = [
-    { key: 'storage_id', label: '櫃位' },
     { key: 'ship5', label: '末五碼' },
+    { key: 'storage_id', label: '櫃位' },
+    { key: 'p3', label: '末三碼' },
     { key: 'name', label: '姓名' },
-    { key: 'put', label: '上架' },
   ];
   function storageLocal() {
     const c = root.chrome;
@@ -1127,21 +1272,135 @@
   }
   function missedRow(r) {
     const t = L.toEpochMs(r.put_away_time);
-    return { storage_id: r.storage_id || '', ship5: L.last5(r.shipment_id), name: r.recipient_name || '', put: t ? L.ymdhm(t) : '時間不明', shipment_id: r.shipment_id || '' };
+    return { storage_id: r.storage_id || '', ship5: L.last5(r.shipment_id), p3: L.last3(r.recipient_phone) || r.phone_last3 || '', name: r.recipient_name || '', put: t ? L.ymdhm(t) : '時間不明', shipment_id: r.shipment_id || '' };
   }
+  const weekdayName = (w) => '日一二三四五六'.charAt(((Math.floor(Number(w)) % 7) + 7) % 7) || '二';
+  const missedLabel = (s) => '檢查漏刷包裹（僅週' + weekdayName(s && s.missedScanWeekday != null ? s.missedScanWeekday : 2) + '盤點用）';
+
+  // 原插件的漏刷畫面：整頁白底「未過刷包裹資料如下」，上方兩條進度訊息，右下角三顆大按鈕
+  function missedScreen(ctx) {
+    ensureStyle();
+    const ac = linkedAbort(ctx);
+    const old = doc.getElementById('sat-missed-screen');
+    if (old) old.remove();
+    const ov = mk('div', 'sat-missed-screen');
+    ov.id = 'sat-missed-screen';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:var(--sat-z-modal,100000);background:rgba(0,0,0,.2);font:14px/1.5 var(--sat-font,sans-serif);color:#303844';
+    const panel = mk('div', 'sat-missed-screen__panel');
+    panel.style.cssText = 'position:absolute;top:.6rem;bottom:.2rem;left:.2rem;right:.2rem;box-sizing:border-box;background:#fff;border-radius:5px;padding:124px 30px 120px;overflow:auto;display:flex;flex-direction:column;align-items:center';
+    const h1 = mk('h1', 'sat-missed-screen__title', '未過刷包裹資料如下');
+    h1.style.cssText = 'margin:0 0 10px;font-size:28px;font-weight:bold';
+    const h3 = mk('h3', 'sat-missed-screen__sub', '櫃位 - 包裹編號 - 姓名 - 號碼');
+    h3.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:bold';
+    const list = mk('div', 'sat-missed-screen__list');
+    list.style.cssText = 'display:flex;flex-direction:column;align-items:center;font-size:16px';
+    panel.appendChild(h1);
+    panel.appendChild(h3);
+    panel.appendChild(list);
+    ov.appendChild(panel);
+    const pill = (top) => {
+      const el = mk('div', 'sat-missed-screen__msg');
+      el.style.cssText = 'position:fixed;top:' + top + 'px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:#fff;border-radius:4px;padding:10px 16px;box-shadow:0 4px 16px rgba(0,0,0,.15);font-size:14px;white-space:nowrap';
+      return el;
+    };
+    const msg1 = pill(24);
+    msg1.appendChild(svgIcon(CHECK_PATH, 18, '#1ea05c', '0 0 16 16'));
+    const msg1Text = mk('span', null, '正在檢查漏刷包裹資料中…（請勿切換或關閉視窗，過程約 3–5 分鐘）');
+    msg1.appendChild(msg1Text);
+    const msg2 = pill(74);
+    msg2.textContent = '準備中…即將開始檢查…';
+    ov.appendChild(msg1);
+    ov.appendChild(msg2);
+    const bar = mk('div', 'sat-missed-screen__buttons');
+    bar.style.cssText = 'position:fixed;right:.5rem;bottom:.5rem;display:flex;align-items:center';
+    const big = (label, primary, width, id) => {
+      const b = mk('button', 'ssc-button sat-lists-dlgbtn sat-lists-big' + (primary ? ' ssc-btn-type-primary' : ''), label);
+      b.type = 'button';
+      b.id = id;
+      b.style.width = width + 'px';
+      bar.appendChild(b);
+      return b;
+    };
+    const printBtn = big('列印未過刷包裹清單', true, 240, 'sat-missed-print');
+    const copyBtn = big('複製運單號', false, 160, 'sat-missed-copy');
+    const closeBtn = big('關閉畫面（請確認記下後再關閉）', false, 300, 'sat-missed-close');
+    const cancelBtn = big('取消檢查', false, 200, 'sat-missed-cancel');
+    [printBtn, copyBtn, closeBtn].forEach((b) => (b.disabled = true));
+    ov.appendChild(bar);
+    ov.addEventListener('keydown', (e) => e.stopPropagation());
+    ov.addEventListener('click', (e) => e.stopPropagation());
+    (doc.body || doc.documentElement).appendChild(ov);
+    if (ctx) ctx.el(ov);
+    const close = () => ov.remove();
+    cancelBtn.addEventListener('click', () => {
+      ac.abort();
+      msg2.textContent = '流程已中止！';
+      setTimeout(close, 500);
+    });
+    closeBtn.addEventListener('click', close);
+    function rowEl(r) {
+      const d = mk('div', 'sat-missed-screen__row');
+      d.style.cssText = 'display:flex;justify-content:center;align-items:center;margin-top:5px';
+      [r.storage_id || '—', r.shipment_id || r.ship5 || '—', r.name || '—', r.p3 || '—'].forEach((v, i) => {
+        const sp = mk('span', null, v);
+        if (i) sp.style.marginLeft = '10px';
+        d.appendChild(sp);
+      });
+      if (r.put === '時間不明') {
+        const sp = mk('span', null, '（上架時間不明）');
+        sp.style.cssText = 'margin-left:10px;color:#a16207';
+        d.appendChild(sp);
+      }
+      return d;
+    }
+    return {
+      signal: ac.signal,
+      el: ov,
+      progress: (t) => (msg2.textContent = String(t)),
+      add: (rows) => rows.forEach((r) => list.appendChild(rowEl(r))),
+      replace(rows, note) {
+        list.textContent = '';
+        if (note) {
+          const n = mk('div', 'sat-missed-screen__note', note);
+          n.style.cssText = 'margin:4px 0 8px;padding:2px 8px;border-radius:4px;background:#fef9c3;color:#a16207';
+          list.appendChild(n);
+        }
+        rows.forEach((r) => list.appendChild(rowEl(r)));
+        if (!rows.length) {
+          const e = mk('div', null, '沒有漏刷的包裹');
+          e.style.cssText = 'margin-top:16px;color:#1ea05c;font-size:18px';
+          list.appendChild(e);
+        }
+      },
+      finish(text, hasRows) {
+        msg1Text.textContent = text;
+        msg2.style.display = 'none';
+        cancelBtn.disabled = true;
+        closeBtn.disabled = false;
+        printBtn.disabled = !hasRows;
+        copyBtn.disabled = !hasRows;
+      },
+      printBtn,
+      copyBtn,
+      close,
+    };
+  }
+
   let lastMissed = null; // 只在記憶體；離開頁面清掉
-  async function runMissedScan(ctx) {
+  async function runMissedScan(ctx, ab) {
     const s = cur();
     const base0 = L.missedScanBaseline(Date.now(), s.missedScanWeekday);
     const date = mk('input', 'sat-lists-baseline');
     date.type = 'date';
     date.value = L.ymd(base0);
+    date.style.marginLeft = '6px';
     const lab = mk('label', 'sat-confirm__line');
     lab.appendChild(doc.createTextNode('盤點基準日（這天 00:00 之前上架、之後沒再刷的件）：'));
     lab.appendChild(date);
     const ans = await dialog({
-      title: '漏刷檢查',
-      body: [lab, '會逐櫃查詢（略過 HD 與 0 件的櫃），過程中可以停止。'],
+      title: '檢查漏刷包裹',
+      width: '480px',
+      body: ['幫你檢查所有可能漏刷的包裹資料並顯示，過程需一定時間請勿操作。', lab, '會逐櫃查詢（略過 HD 與 0 件的櫃），過程中可以取消。'],
       buttons: [
         { label: '開始檢查', value: () => date.value || L.ymd(base0), primary: true, id: 'sat-missed-start' },
         { label: '取消', value: null },
@@ -1150,70 +1409,60 @@
     if (!ans) return;
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ans);
     const baseline = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : base0;
-    const panel = progressPanel(ctx, '漏刷檢查：讀取儲區…');
+    const scr = missedScreen(ctx);
     const gate = makeGate(2, timing().gapMs);
+    if (ab) ab.setLabel('正在檢查中…（需等候 3–5 分鐘）');
     root.SatRouter.setBusy('lists', true);
     try {
-      const sa = await listSubAreas(panel.signal, gate);
-      if (panel.signal.aborted) return toast('已停止', 'info');
-      if (!sa.ok) return toast('儲區讀取失敗：' + failText(sa.res), 'error', 4000);
+      const sa = await listSubAreas(scr.signal, gate);
+      if (scr.signal.aborted) return toast('已停止', 'info');
+      if (!sa.ok) {
+        scr.close();
+        return toast('儲區讀取失敗：' + failText(sa.res), 'error', 4000);
+      }
       const targets = sa.subs.filter((x) => !L.isHdSubArea(x) && Number(x.total_orders) > 0);
       const all = [];
       const failed = [];
       const pool = await L.runPool(
         targets,
         async (x) => {
-          const r = await fetchOrders(x.id, { put_away_time_end: Math.floor(baseline / 1000) - 1 }, panel.signal, gate);
+          scr.progress('正在檢查 ' + x.storage_id + ' 儲位…');
+          const r = await fetchOrders(x.id, { put_away_time_end: Math.floor(baseline / 1000) - 1 }, scr.signal, gate);
           if (!r.ok) throw new Error(failText(r));
-          r.list.forEach((o) => all.push(Object.assign({}, o, { storage_id: o.storage_id || x.storage_id })));
+          const rows = r.list.map((o) => Object.assign({}, o, { storage_id: o.storage_id || x.storage_id }));
+          rows.forEach((o) => all.push(o));
+          scr.add(L.filterMissed(rows, baseline).missed.map(missedRow));
         },
-        { concurrency: 2, gapMs: 0, signal: panel.signal, onDone: (done, total, x, res) => (res.ok ? panel.set('漏刷檢查 ' + x.storage_id + ' ' + done + '/' + total + ' 櫃') : failed.push(x.storage_id)) }
+        { concurrency: 2, gapMs: 0, signal: scr.signal, onDone: (done, total, x, res) => (res.ok ? scr.progress('已檢查 ' + x.storage_id + '（' + done + '/' + total + ' 櫃）') : failed.push(x.storage_id)) }
       );
-      if (pool.aborted || panel.signal.aborted) return toast('已停止', 'info');
-      panel.done();
+      if (pool.aborted || scr.signal.aborted) return toast('已停止', 'info');
       // 前端再篩一次，以免 API 忽略 put_away_time_end
       const res = L.filterMissed(all, baseline);
       lastMissed = res;
       const n = res.missed.length;
       say(n ? '漏刷檢查完成，共 ' + n + ' 件未刷' : '漏刷檢查完成，沒有漏刷');
-      const missedRows = res.missed.map(missedRow);
-      const unknownRows = res.unknown.map(missedRow);
-      const body = [n ? '基準 ' + L.ymd(baseline) + ' 00:00，共 ' + n + ' 件可能漏刷' : '沒有漏刷（基準 ' + L.ymd(baseline) + ' 00:00）'];
-      if (failed.length) body.push(warnLine('以下櫃位讀取失敗：' + failed.join('、')));
-      if (n) body.push(previewTable(missedRows, MISSED_COLS, 200));
-      if (unknownRows.length) {
-        body.push('上架時間不明 ' + unknownRows.length + ' 件：');
-        body.push(previewTable(unknownRows, MISSED_COLS, 200));
-      }
-      if (n || unknownRows.length) body.push(printOptions('list53'));
-      const rowsForPrint = missedRows.concat(unknownRows);
-      for (;;) {
-        const act = await dialog({
-          title: '漏刷檢查結果',
-          body,
-          buttons: rowsForPrint.length
-            ? [
-                { label: '列印', value: 'print', primary: true, id: 'sat-missed-print' },
-                { label: '複製運單號', value: 'copy', id: 'sat-missed-copy' },
-                { label: '關閉', value: null },
-              ]
-            : [{ label: '關閉', value: null, primary: true }],
-        });
-        if (act === 'copy') {
-          const ok = await copyText(rowsForPrint.map((r) => r.shipment_id).filter(Boolean).join('\n'));
-          toast(ok ? '已複製 ' + rowsForPrint.length + ' 筆運單號' : '複製失敗', ok ? 'success' : 'error');
-          continue;
-        }
-        if (act === 'print') {
-          const pages = L.buildListPages({ title: '漏刷清單（基準 ' + L.ymd(baseline) + '）', columns: MISSED_COLS, rows: rowsForPrint });
+      const rowsForPrint = res.missed.map(missedRow).concat(res.unknown.map(missedRow));
+      scr.replace(rowsForPrint, failed.length ? '以下櫃位讀取失敗，未檢查：' + failed.join('、') : '');
+      scr.finish(n ? '檢查完成！以下為漏刷的全部包裹（基準 ' + L.ymd(baseline) + ' 00:00，共 ' + n + ' 件）' : '檢查完成！沒有漏刷（基準 ' + L.ymd(baseline) + ' 00:00）', rowsForPrint.length > 0);
+      scr.copyBtn.addEventListener('click', async () => {
+        const ok = await copyText(rowsForPrint.map((r) => r.shipment_id).filter(Boolean).join('\n'));
+        toast(ok ? '已複製 ' + rowsForPrint.length + ' 筆運單號' : '複製失敗', ok ? 'success' : 'error');
+      });
+      scr.printBtn.addEventListener('click', async () => {
+        scr.printBtn.disabled = true;
+        scr.printBtn.textContent = '處理中…請稍後';
+        try {
+          const pages = L.buildListPages({ title: '漏刷清單', subtitle: '基準 ' + L.ymd(baseline) + ' 00:00，共 ' + rowsForPrint.length + ' 件', columns: MISSED_COLS, rows: rowsForPrint });
           const r = await doPrint(ctx, { kind: 'list53', title: '漏刷清單', pages });
           if (r.ok) toast('漏刷清單已送出列印', 'success');
+        } finally {
+          scr.printBtn.disabled = false;
+          scr.printBtn.textContent = '再次列印未過刷包裹清單';
         }
-        break;
-      }
+      });
     } finally {
-      panel.done();
       root.SatRouter.setBusy('lists', false);
+      if (ab) ab.setLabel(lastMissed ? '再次' + missedLabel(cur()) : missedLabel(cur()));
     }
   }
   function registerMissedScan() {
@@ -1222,11 +1471,22 @@
       match: (u) => R.STORAGE.test(u.pathname),
       enabled: (s) => isOn(s, 'featureMissedScanCheck'),
       enter(ctx) {
-        const run = guarded(() => runMissedScan(ctx));
-        const ab = actionButton(ctx, { id: 'sat-missed-scan', label: '漏刷檢查', scope: 'storage', onClick: (b) => run(b), order: 40 });
+        let ab = null;
+        const run = guarded(() => runMissedScan(ctx, ab));
+        // 原插件的外觀：橘底白字，非盤點日半透明（仍可按，可以自己選基準日）
+        ab = actionButton(ctx, {
+          id: 'sat-missed-scan',
+          label: missedLabel(ctx.settings),
+          title: '幫你檢查所有可能漏刷的包裹資料並顯示，過程需一定時間請勿操作',
+          style: 'color:#fff;background:#e79b0a;border-color:#e79b0a',
+          scope: 'storage',
+          when: onTab('overview'),
+          onClick: (b) => run(b),
+          order: 40,
+        });
         const emphasize = () => {
           const today = L.isInventoryDay(Date.now(), ctx.settings.missedScanWeekday);
-          [ab.btn, ab.current()].forEach((b) => b && b.classList && b.classList.toggle('sat-btn--primary', today));
+          [ab.btn, ab.current()].forEach((b) => b && b.style && (b.style.opacity = today ? '' : '0.5'));
           if (ab.btn) ab.btn.dataset.satToday = today ? '1' : '0';
           return today;
         };
@@ -1235,7 +1495,7 @@
           const d = L.ymd(Date.now());
           if ((await localGet('missedScanHintDate')) === d || !ctx.alive) return;
           await localSet({ missedScanHintDate: d });
-          toast('今天是盤點日，盤點完可按「漏刷檢查」', 'info', 5000);
+          toast('今天是盤點日，盤點完可按「檢查漏刷包裹」', 'info', 5000);
         };
         hint();
         ctx.onDom(emphasize);
@@ -1246,8 +1506,9 @@
           const b = doc.getElementById('sat-missed-scan');
           const today = L.isInventoryDay(Date.now(), ctx.settings.missedScanWeekday);
           if (b) {
-            b.classList.toggle('sat-btn--primary', today);
+            b.style.opacity = today ? '' : '0.5';
             b.dataset.satToday = today ? '1' : '0';
+            if (!b.disabled) b.textContent = missedLabel(ctx.settings);
           }
         }
       },
@@ -1281,6 +1542,15 @@
       ],
       cancelValue: false,
     });
+  // 本分頁印過貼紙的櫃位（只存櫃位編號，不含包裹資料）
+  const printedLabels = new Set();
+  const LABEL_BG = '#e46729';
+  const LABEL_REPRINT_BG = '#3274f7';
+  const LABEL_LOOK = {
+    title: '將此櫃位的貼紙全部列印',
+    label: (info) => (printedLabels.has(info.storageId) ? '重印' : '全印'),
+    style: (info) => 'margin-left:8px;padding:4px 10px;border:0;border-radius:4px;color:#fff;cursor:pointer;font-size:13px;background:' + (printedLabels.has(info.storageId) ? LABEL_REPRINT_BG : LABEL_BG),
+  };
   async function runSubLabels(ctx, target) {
     const storageId = target.storage_id || '';
     const panel = progressPanel(ctx, '貼紙 ' + storageId + ' 讀取中…');
@@ -1294,10 +1564,11 @@
       // 第一層確認一定會跳（照報告原意）
       // 用自己的對話框，才能同時放 100mm 的印表機與「測試 HTML 列印」（貼紙版面單獨探測）
       const first = await dialog({
-        title: '列印子儲位貼紙',
-        body: ['禁止大量列印，請依角鋼為主。', '確定要列印 ' + storageId + ' 共 ' + n + ' 張貼紙嗎？', printOptions('label100')],
+        title: '禁止大量列印，請依角鋼為主',
+        width: '480px',
+        body: ['貼紙不可黏貼於 WH（特選商品）上，是否已了解？', '確定要列印 ' + storageId + ' 共 ' + n + ' 張貼紙嗎？', printOptions('label100')],
         buttons: [
-          { label: '列印', value: true, primary: true, id: 'sat-sublabel-confirm' },
+          { label: '我同意', value: true, primary: true, id: 'sat-sublabel-confirm' },
           { label: '取消', value: null, id: 'sat-sublabel-cancel' },
         ],
       });
@@ -1310,6 +1581,13 @@
       const r = await doPrint(ctx, { kind: 'label100', title: '貼紙 ' + storageId, pages, failSpeech: '貼紙列印失敗' });
       if (r.ok) {
         sessionSet(key, String(Date.now()));
+        printedLabels.add(storageId);
+        Array.from(doc.querySelectorAll('.sat-sub-label')).forEach((b) => {
+          if (b.dataset.satStorage === storageId) {
+            b.textContent = '重印';
+            b.style.background = LABEL_REPRINT_BG;
+          }
+        });
         toast('貼紙已送出列印：' + storageId + ' 共 ' + n + ' 張', 'success');
         say('貼紙列印完成，共 ' + n + ' 張');
       }
@@ -1341,7 +1619,7 @@
             await runSubLabels(ctx, { sub_area_id: hit.sub_area_id, storage_id: hit.storage_id || info.storageId });
           })
         );
-        const ensure = () => ensureRowLinks('sat-sub-label', '列印貼紙', (a, info) => run(a, info));
+        const ensure = () => ensureRowLinks('sat-sub-label', '全印', (a, info) => run(a, info), LABEL_LOOK);
         ensure();
         ctx.onDom(ensure);
         ctx.cleanup(() => removeRowLinks('sat-sub-label'));
@@ -1360,7 +1638,7 @@
             return t && !t.collectionFailed ? runSubLabels(ctx, t) : undefined;
           })
         );
-        viewFab(ctx, 'sat-sub-label-all', '本櫃全部貼紙', (b) => run(b), 20);
+        actionButton(ctx, { id: 'sat-sub-label-all', label: '本櫃全部貼紙', title: '將此櫃位的貼紙全部列印', scope: 'view', onClick: (b) => run(b), order: 20 });
       },
     });
   }
@@ -1368,53 +1646,82 @@
   // ==================================================================
   // LI6 盤點資訊卡
   // ==================================================================
+  // 原插件的「盤點資訊」卡：跟 SPX 原生資訊卡同樣式，放在 .info-grid-cards 第 4 欄
+  const OV_GROUPS = [
+    { title: '取件', keys: ['ready_for_collection_count', 'collection_failed_count'] },
+    { title: '賣家取件包裹', keys: ['return_ready_for_collection_count', 'return_collection_failed_count'] },
+  ];
   function buildCard() {
     const card = mk('div', 'sat-overview-card');
     card.id = 'sat-overview-card';
-    card.style.cssText = 'margin:0 0 12px 0;padding:12px 16px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;font:14px/1.5 var(--sat-font,sans-serif);color:#222';
+    card.style.cssText = 'box-sizing:border-box;width:100%;display:flex;flex-direction:column;align-items:flex-start;align-self:stretch;border-radius:4px;border:1px solid #ecf0f4;background:#fff;color:#303844;font:14px/16px var(--sat-font,sans-serif)';
+    const wrap = mk('div', 'sat-overview-card__wrap');
+    wrap.style.cssText = 'box-sizing:border-box;display:flex;padding:16px;flex-direction:column;align-items:flex-start;gap:16px;align-self:stretch';
     const head = mk('div', 'sat-overview-card__head');
-    head.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:12px';
-    const title = mk('div', 'sat-overview-card__title', '盤點資訊');
-    title.style.fontWeight = '700';
-    const total = mk('div', 'sat-overview-card__total', '在店總數 —');
-    total.style.cssText = 'font-size:20px;font-weight:700';
-    const upd = mk('div', 'sat-overview-card__updated', '');
-    upd.style.cssText = 'font-size:12px;color:#64748b';
-    head.appendChild(title);
-    head.appendChild(total);
-    head.appendChild(upd);
+    head.style.cssText = 'display:flex;padding-bottom:16px;flex-direction:column;align-items:flex-start;gap:8px;align-self:stretch;border-bottom:1px solid #ecf0f4';
+    const titleRow = mk('div');
+    titleRow.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;align-self:stretch;gap:8px';
+    const title = mk('span', 'sat-overview-card__title', '盤點資訊');
+    title.style.cssText = 'font-size:14px;font-weight:500;line-height:16px';
+    const upd = mk('span', 'sat-overview-card__updated', '');
+    upd.style.cssText = 'font-size:12px;color:#959ba4';
+    titleRow.appendChild(title);
+    titleRow.appendChild(upd);
+    const totalRow = mk('div');
+    totalRow.style.cssText = 'display:flex;align-items:baseline;gap:4px';
+    const totalLabel = mk('span', null, '包裹在店數');
+    totalLabel.style.cssText = 'color:#959ba4;font-size:14px;line-height:16px';
+    const total = mk('span', 'sat-overview-card__total', '—');
+    total.style.cssText = 'color:#ee4d2d;font-size:22px;font-weight:500;line-height:24px';
+    totalRow.appendChild(totalLabel);
+    totalRow.appendChild(total);
+    head.appendChild(titleRow);
+    head.appendChild(totalRow);
     const items = mk('div', 'sat-overview-card__items');
-    items.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-top:8px';
-    const aux = mk('div', 'sat-overview-card__aux');
-    aux.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12px;color:#64748b';
+    items.style.cssText = 'display:flex;flex-direction:column;gap:16px;align-self:stretch';
     const err = mk('div', 'sat-overview-card__error', '');
-    err.style.cssText = 'margin-top:6px;color:#b91c1c;font-size:13px';
+    err.style.cssText = 'color:#b91c1c;font-size:13px;line-height:18px';
     err.hidden = true;
-    card.appendChild(head);
-    card.appendChild(items);
-    card.appendChild(aux);
-    card.appendChild(err);
+    wrap.appendChild(head);
+    wrap.appendChild(items);
+    wrap.appendChild(err);
+    card.appendChild(wrap);
     return {
       card,
       render(data) {
         const sum = L.overviewSummary(data);
-        total.textContent = '在店總數 ' + sum.totalDisplay;
+        total.textContent = sum.totalDisplay;
+        const byKey = {};
+        sum.items.forEach((it) => (byKey[it.key] = it));
         items.textContent = '';
-        sum.items.forEach((it) => {
-          const b = mk('div', 'sat-overview-card__item' + (it.red ? ' sat-overview-card__item--red' : ''));
-          b.dataset.key = it.key;
-          b.style.cssText = 'padding:6px 10px;border-radius:6px;min-width:96px;' + (it.red ? 'background:#fee2e2;color:#991b1b' : 'background:#f1f5f9');
-          b.appendChild(mk('div', 'sat-overview-card__label', it.label)).style.fontSize = '12px';
-          b.appendChild(mk('div', 'sat-overview-card__value', it.display)).style.cssText = 'font-size:18px;font-weight:700';
-          items.appendChild(b);
+        OV_GROUPS.forEach((g, gi) => {
+          const list = mk('div', 'sat-overview-card__group');
+          list.style.cssText = 'display:flex;flex-direction:column;align-items:flex-start;align-self:stretch';
+          const gt = mk('span', 'sat-overview-card__group-title', g.title);
+          gt.style.cssText = 'display:block;margin-bottom:16px;font-size:14px;font-weight:500';
+          list.appendChild(gt);
+          g.keys.forEach((k) => {
+            const it = byKey[k];
+            if (!it) return;
+            const row = mk('div', 'sat-overview-card__item' + (it.red ? ' sat-overview-card__item--red' : ''));
+            row.dataset.key = it.key;
+            row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;align-self:stretch;margin-bottom:16px';
+            const lab = mk('span', 'sat-overview-card__label', it.label);
+            lab.style.color = '#959ba4';
+            const val = mk('span', 'sat-overview-card__value', it.display);
+            val.style.cssText = 'font-size:14px;font-weight:500;line-height:16px' + (it.red && it.value ? ';color:#ee4d2d' : '');
+            row.appendChild(lab);
+            row.appendChild(val);
+            list.appendChild(row);
+          });
+          items.appendChild(list);
+          if (gi < OV_GROUPS.length - 1) {
+            const hr = mk('div', 'sat-overview-card__line');
+            hr.style.cssText = 'width:100%;height:1px;margin-top:-8px;background:#ecf0f4';
+            items.appendChild(hr);
+          }
         });
-        aux.textContent = '';
-        sum.aux.forEach((it) => {
-          const a = mk('span', 'sat-overview-card__auxitem', it.label + ' ' + it.display);
-          a.dataset.key = it.key;
-          aux.appendChild(a);
-        });
-        upd.textContent = '更新於 ' + L.hms(Date.now());
+        upd.textContent = '更新於 ' + L.hms(Date.now()).slice(0, 5);
         err.hidden = true;
         card.hidden = false;
       },
@@ -1428,6 +1735,17 @@
       },
     };
   }
+  // SPX 原生資訊卡裡「逾期未取待退回包裹」「賣家取件失敗」那兩列加淡紅底（原插件的提示）；離開時還原
+  const OV_HL_RE = /逾期未取待退回包裹|賣家取件失敗/;
+  function highlightNativeMetrics(marked) {
+    Array.from(doc.querySelectorAll('.metrics-list > div, .metrics-list > .metrics-item')).forEach((el) => {
+      if (marked.has(el) || el.closest('#sat-overview-card')) return;
+      if (!OV_HL_RE.test(txt(el))) return;
+      marked.set(el, { bg: el.style.background, br: el.style.borderRadius });
+      el.style.background = '#ffedea';
+      el.style.borderRadius = '5px';
+    });
+  }
   function registerOverviewCard() {
     root.SatRouter.register({
       id: 'lists.overviewCard',
@@ -1438,14 +1756,39 @@
         const T = timing();
         const ui = buildCard();
         ctx.el(ui.card);
+        const marked = new Map();
+        let grid = null;
+        let gridOrig = null;
         const place = () => {
+          highlightNativeMetrics(marked);
+          const cards = doc.querySelector('.info-grid-cards');
+          if (cards) {
+            if (grid !== cards) {
+              if (grid) grid.style.gridTemplateColumns = gridOrig;
+              grid = cards;
+              gridOrig = cards.style.gridTemplateColumns;
+              cards.style.gridTemplateColumns = 'repeat(4, 1fr)';
+            }
+            ui.card.style.margin = '0';
+            if (ui.card.parentNode !== cards || cards.lastElementChild !== ui.card) cards.appendChild(ui.card);
+            return;
+          }
           const host = doc.querySelector('.point-overview');
           if (!host) return;
+          ui.card.style.margin = '0 0 12px 0';
           if (ui.card.parentNode === host && host.firstElementChild === ui.card) return;
           host.insertBefore(ui.card, host.firstElementChild);
         };
         place();
         ctx.onDom(place);
+        ctx.cleanup(() => {
+          if (grid) grid.style.gridTemplateColumns = gridOrig;
+          marked.forEach((v, el) => {
+            el.style.background = v.bg;
+            el.style.borderRadius = v.br;
+          });
+          marked.clear();
+        });
         let hookSeen = false;
         let pollTimer = null;
         let path = P.OVERVIEW;

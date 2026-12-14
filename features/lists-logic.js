@@ -61,10 +61,11 @@
   const DAY = 86400000;
 
   const OVERVIEW_KEYS = Object.freeze([
-    { key: 'ready_for_collection_count', label: '待取（買家）', red: false, sum: true },
-    { key: 'return_ready_for_collection_count', label: '待取（退貨）', red: false, sum: true },
-    { key: 'collection_failed_count', label: '逾期（買家）', red: true, sum: true },
-    { key: 'return_collection_failed_count', label: '逾期（退貨）', red: true, sum: true },
+    // 文字跟 SPX 門市即時資訊（與原插件的盤點資訊卡）一致
+    { key: 'ready_for_collection_count', label: '等待買家取件包裹數量', red: false, sum: true },
+    { key: 'return_ready_for_collection_count', label: '等待賣家取件包裹數量', red: false, sum: true },
+    { key: 'collection_failed_count', label: '逾期未取待退回包裹', red: true, sum: true },
+    { key: 'return_collection_failed_count', label: '賣家取件失敗', red: true, sum: true },
     { key: 'collection_on_hold_count', label: '暫留', red: false, sum: false },
     { key: 'collection_inbound_count', label: '今日進店', red: false, sum: false },
     { key: 'total_pending_collection_count', label: '待處理', red: false, sum: false },
