@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.44.7
+# 蝦皮自動化工具 v6.44.8
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.44.7-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.44.8-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.44.8 更新說明
+
+- 報到機新增開關「勾選畫面：只有 1 件包裹時不顯示勾選畫面」（插件選單 › 報到機，預設關）。打開後只有一件包裹的客人直接進包裹頁，不用多按一次。
 
 ## v6.44.7 更新說明
 

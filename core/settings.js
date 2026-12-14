@@ -156,6 +156,7 @@
     featurePdaRelayItemsEnabled: {"type": "bool", "default": false, "storage": "sync", "group": "assistance", "parent": "featurePdaRelayEnabled", "resetAtMidnight": false, "popup": {"card": "assistance", "order": 160}, "label_zh": "蝦皮特選：把畫面上的商品名稱顯示在 PDA", "unit": "v6.37"},
     featureBgPrintEnabled: {"type": "bool", "default": false, "storage": "sync", "group": "printing", "parent": null, "resetAtMidnight": false, "popup": {"card": "printing", "order": 200}, "label_zh": "背景列印站（不用開列印站網頁，需 v3 連線＋Turtle；印表機在 v3「列印站」頁面設定）", "unit": "v6.38"},
     featureCheckinSelectEnabled: {"type": "bool", "default": false, "storage": "sync", "group": "kiosk", "parent": "kioskModeEnabled", "resetAtMidnight": false, "popup": {"card": "kiosk", "order": 500, "kioskChild": true}, "label_zh": "讓客人勾選這次要拿哪幾件", "unit": "v6.39"},
+    checkinSelectSkipSingle: {"type": "bool", "default": false, "storage": "sync", "group": "kiosk", "parent": "kioskModeEnabled", "resetAtMidnight": false, "popup": {"card": "kiosk", "order": 501, "kioskChild": true}, "label_zh": "勾選畫面：只有 1 件包裹時不顯示勾選畫面", "unit": "v6.44.8"},
     packScanBoxEnabled: {"type": "bool", "default": false, "storage": "sync", "group": "packing", "parent": "featureNextDayEnabled", "resetAtMidnight": false, "popup": {"card": "packing", "order": 155}, "label_zh": "「掃碼偵測」輸入框（包裹與物流箱 RFID 同一格刷）", "unit": "U2-packing"},
   };
 

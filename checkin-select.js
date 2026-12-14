@@ -12,6 +12,7 @@
     const MAX_LOOKUPS = 10;
     let enabled = false;
     let kioskMode = false;
+    let skipSingle = false;
     let settingsLoaded = false;
     let overlay = null;
     let closeTimer = null;
@@ -20,9 +21,10 @@
     function loadSettings() {
         try {
             // 開關放在「報到機」卡片：報到機模式開著就算數（報到機功能不看總開關）
-            chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled', 'kioskModeEnabled'], d => {
+            chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled', 'kioskModeEnabled', 'checkinSelectSkipSingle'], d => {
                 enabled = d.featureCheckinSelectEnabled === true && (d.kioskModeEnabled === true || d.masterEnabled !== false);
                 kioskMode = d.kioskModeEnabled === true;
+                skipSingle = d.checkinSelectSkipSingle === true;
                 settingsLoaded = true;
             });
         } catch (e) { enabled = false; }
@@ -30,7 +32,7 @@
     loadSettings();
     try {
         chrome.storage.onChanged.addListener((c, area) => {
-            if (area === 'sync' && (c.featureCheckinSelectEnabled || c.masterEnabled || c.kioskModeEnabled)) loadSettings();
+            if (area === 'sync' && (c.featureCheckinSelectEnabled || c.masterEnabled || c.kioskModeEnabled || c.checkinSelectSkipSingle)) loadSettings();
         });
     } catch (e) {}
 
@@ -426,6 +428,12 @@
             diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的') +
                 '｜報到單 ' + s.co + ' 張、查回 ' + s.rows + ' 筆、對到 ' + s.mine + ' 筆' +
                 (s.orderKeys ? '｜報到單欄位：' + s.orderKeys : '') + (s.keys ? '｜包裹欄位：' + s.keys : ''));
+            return;
+        }
+        // 只有一件：沒什麼好選的（設定可關）
+        if (skipSingle && groups.reduce((s, g) => s + g.parcels.length, 0) === 1) {
+            stopLoading();
+            diag('只有 1 件包裹，依設定不顯示勾選畫面');
             return;
         }
         currentGroups = groups;
