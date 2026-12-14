@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.44.6
+# 蝦皮自動化工具 v6.44.7
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.44.6-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.44.7-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.44.7 更新說明
+
+- 櫃檯取件頁：客人在報到機只勾了部分包裹時，右下角會出現紅色「解除限制（客人改成全拿）」按鈕。客人反悔要全部領，按下並確認後，刪除線拿掉、所有包裹都可以刷，PDA 也不再擋。需要 v3 更新到 cf6fbad 以後。
 
 ## v6.44.6 更新說明
 

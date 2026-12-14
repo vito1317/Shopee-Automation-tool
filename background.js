@@ -192,7 +192,7 @@ const OFFSCREEN_PATH = 'vision/offscreen.html';
 const V3_FETCH_TIMEOUT_MS = 5000;
 const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
 const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
-const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get', 'lookup:ask', 'lookup:claim', 'lookup:result']);
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get', 'pickup:release', 'lookup:ask', 'lookup:claim', 'lookup:result']);
 let offscreenCreating = null;
 
 function errorText(err) {
@@ -414,6 +414,11 @@ async function handleRelay(request) {
         const t = codes(request.trackings);
         if (!t.length) return { ok: true, data: { selection: null } };
         return v3Fetch(cfg, '/api/ext/pickup-selection?' + t.map(c => 't[]=' + encodeURIComponent(c)).join('&'));
+    }
+    if (request.type === 'pickup:release') {
+        const t = codes(request.trackings);
+        if (!t.length) return { ok: false, error: 'empty' };
+        return v3Fetch(cfg, '/api/ext/pickup-selection/release', { t });
     }
     if (request.type === 'relay:take') {
         const after = Math.max(0, Math.floor(Number(request.after) || 0));

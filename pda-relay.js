@@ -135,9 +135,52 @@
         }
     }
 
+    // ---- 解除限制：客人反悔要全拿，店員按一下就恢復（也通知 v3，PDA 與重新整理都不再擋） ----
+    function unpaintSkipped() {
+        for (const b of document.querySelectorAll('[data-spx-skip-badge]')) b.remove();
+        for (const row of document.querySelectorAll('[data-spx-skipped]')) {
+            delete row.dataset.spxSkipped;
+            row.style.opacity = '';
+            row.style.textDecoration = '';
+        }
+    }
+    function releaseButton() {
+        let btn = document.getElementById('sat-pickup-release');
+        if (!pickup.unselected.size || !onCheckoutPage()) { if (btn) btn.remove(); return; }
+        if (btn) return;
+        btn = document.createElement('button');
+        btn.id = 'sat-pickup-release';
+        btn.type = 'button';
+        btn.textContent = '解除限制（客人改成全拿）';
+        btn.title = '客人反悔要全部領：取消報到機上的勾選，所有包裹都可以刷';
+        btn.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483000;padding:14px 22px;border:none;border-radius:12px;background:#ed4d4d;color:#fff;font:900 18px system-ui,"Noto Sans TC",sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.25);cursor:pointer';
+        btn.addEventListener('click', releasePickup);
+        (document.body || document.documentElement).append(btn);
+    }
+    async function releasePickup() {
+        const n = pickup.unselected.size;
+        if (!n) return;
+        const UI = globalThis.SatUI;
+        const body = '客人原本有 ' + n + ' 件這次不拿。解除後全部包裹都可以刷、PDA 也不再擋。';
+        const ok = UI && UI.confirm
+            ? await UI.confirm({ title: '確定解除限制？', body, options: [{ key: '1', label: '解除限制', value: true, primary: true }, { key: '2', label: '取消', value: false }], cancelValue: false })
+            : window.confirm('確定解除限制？\n' + body);
+        if (!ok) return;
+        const trackings = [...pickup.unselected, ...lastTrackings];
+        pickup.unselected = new Set();
+        pickup.selectedCod = null;
+        unpaintSkipped();
+        releaseButton();
+        const r = await send({ type: 'pickup:release', trackings: [...new Set(trackings)].slice(0, 60) });
+        sayNow(r && r.ok ? '已解除限制，全部包裹都可以領' : '已解除這台電腦的限制，但通知伺服器失敗，PDA 可能還會擋');
+    }
+    let lastTrackings = [];
+
     async function refreshPickup(key, trackings) {
-        if (key === pickup.key) { paintSkipped(); return; }
+        lastTrackings = trackings;
+        if (key === pickup.key) { paintSkipped(); releaseButton(); return; }
         pickup = { key, unselected: new Set(), selectedCod: null, count: 0 };
+        releaseButton();
         const r = await send({ type: 'pickup:get', trackings });
         const sel = r && r.ok && r.data && r.data.selection;
         if (!sel || pickup.key !== key) return;
@@ -147,6 +190,7 @@
         pickup.count = trackings.length - pickup.unselected.size;
         if (pickup.unselected.size) {
             paintSkipped();
+            releaseButton();
             const cod = Number(pickup.selectedCod);
             sayNow(`客人這次只拿 ${pickup.count} 件，另外 ${pickup.unselected.size} 件不拿` + (cod > 0 ? `，應付 ${cod} 元` : ''));
         }
@@ -244,6 +288,8 @@
         const now = Date.now();
 
         if (!parcels.length) {
+            // 客人結束：收起「解除限制」
+            if (pickup.key) { pickup = { key: '', unselected: new Set(), selectedCod: null, count: 0 }; releaseButton(); }
             if (lastSession.active) {
                 lastSession = { key: '', at: now, active: false };
                 scanned.clear();
