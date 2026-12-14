@@ -1896,39 +1896,120 @@
     await lset({ [HDR_KEY]: out });
     return out;
   }
+  // 位置：null＝放在麵包屑旁；{x,y}＝使用者拖到的位置（固定在畫面上，所有分頁共用）
+  const HDR_POS_KEY = 'headerPackPos';
+  let hdrPos = null;
+  let hdrPosLoaded = false;
+  function hdrClamp(chip, pos) {
+    const w = chip.offsetWidth || 220, h = chip.offsetHeight || 30;
+    return { x: Math.min(Math.max(0, pos.x), Math.max(0, root.innerWidth - w)), y: Math.min(Math.max(0, pos.y), Math.max(0, root.innerHeight - h)) };
+  }
+  function hdrMakeDraggable(chip) {
+    let drag = null;
+    let justDragged = false;
+    chip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const r = chip.getBoundingClientRect();
+      drag = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false, id: e.pointerId };
+    });
+    chip.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        try { chip.setPointerCapture(e.pointerId); } catch (_) {}
+        chip.style.cursor = 'grabbing';
+      }
+      hdrPos = hdrClamp(chip, { x: drag.ox + dx, y: drag.oy + dy });
+      hdrPlace(chip);
+    });
+    const end = (e) => {
+      if (!drag || (e && e.pointerId !== drag.id)) return;
+      if (drag.moved) {
+        justDragged = true;
+        setTimeout(() => (justDragged = false), 0);
+        chip.style.cursor = '';
+        lset({ [HDR_POS_KEY]: hdrPos });
+      }
+      drag = null;
+    };
+    chip.addEventListener('pointerup', end);
+    chip.addEventListener('pointercancel', end);
+    // 拖完放開不要當成點連結
+    chip.addEventListener('click', (e) => { if (justDragged) { e.preventDefault(); e.stopPropagation(); } }, true);
+    chip.addEventListener('dragstart', (e) => e.preventDefault());
+  }
+  function hdrPlace(chip) {
+    const bc = doc.querySelector('.ssc-breadcrumb');
+    if (hdrPos) {
+      chip.style.position = 'fixed';
+      chip.style.left = hdrPos.x + 'px';
+      chip.style.top = hdrPos.y + 'px';
+      chip.style.transform = '';
+      chip.style.zIndex = '2147480000';
+      chip.style.marginLeft = '0';
+      chip.style.padding = '4px 6px';
+      chip.style.borderRadius = '999px';
+      chip.style.background = 'rgba(255,255,255,.95)';
+      chip.style.boxShadow = '0 4px 14px rgba(0,0,0,.18)';
+      if (chip.parentElement !== doc.body) (doc.body || doc.documentElement).appendChild(chip);
+      return;
+    }
+    chip.style.padding = ''; chip.style.background = ''; chip.style.boxShadow = ''; chip.style.borderRadius = '';
+    if (bc && bc.parentElement) {
+      if (chip.previousElementSibling !== bc) bc.after(chip);
+      chip.style.position = ''; chip.style.left = ''; chip.style.top = ''; chip.style.transform = ''; chip.style.zIndex = '';
+      chip.style.marginLeft = '18px';
+    } else {
+      // 找不到麵包屑：固定在畫面上方中間
+      chip.style.position = 'fixed'; chip.style.top = '14px'; chip.style.left = '50%';
+      chip.style.transform = 'translateX(-50%)'; chip.style.zIndex = '2000'; chip.style.marginLeft = '0';
+      if (!chip.isConnected) (doc.body || doc.documentElement).appendChild(chip);
+    }
+  }
   function renderHeaderCount(c) {
     let chip = doc.getElementById('sat-hdr-pack');
     if (!chip) {
       chip = doc.createElement('div');
       chip.id = 'sat-hdr-pack';
-      chip.style.cssText = 'display:inline-flex;gap:8px;align-items:center;margin-left:18px;vertical-align:middle;font:700 14px system-ui,"Noto Sans TC",sans-serif;white-space:nowrap';
+      chip.title = '按住拖曳可移動；雙擊 ⠿ 放回頁首';
+      chip.style.cssText = 'display:inline-flex;gap:8px;align-items:center;vertical-align:middle;font:700 14px system-ui,"Noto Sans TC",sans-serif;white-space:nowrap;touch-action:none;user-select:none';
+      hdrMakeDraggable(chip);
+      if (!hdrPosLoaded) {
+        hdrPosLoaded = true;
+        lget(HDR_POS_KEY).then((p) => {
+          hdrPos = p && typeof p.x === 'number' ? p : null;
+          const ch = doc.getElementById('sat-hdr-pack');
+          if (ch) { if (hdrPos) hdrPos = hdrClamp(ch, hdrPos); hdrPlace(ch); }
+        }).catch(() => {});
+      }
     }
-    const bc = doc.querySelector('.ssc-breadcrumb');
-    if (bc && bc.parentElement) {
-      if (chip.parentElement !== bc.parentElement || chip.previousElementSibling !== bc) bc.after(chip);
-      chip.style.position = '';
-    } else if (!chip.isConnected) {
-      // 找不到麵包屑：固定在畫面上方
-      chip.style.position = 'fixed';
-      chip.style.top = '14px';
-      chip.style.left = '50%';
-      chip.style.transform = 'translateX(-50%)';
-      chip.style.zIndex = '2000';
-      (doc.body || doc.documentElement).appendChild(chip);
-    }
+    hdrPlace(chip);
     const sig = JSON.stringify([c.ndd, c.fbs]);
     if (chip.dataset.sig === sig) return;
     chip.dataset.sig = sig;
+    const grip = doc.createElement('span');
+    grip.textContent = '⠿';
+    grip.title = '按住拖曳移動；雙擊放回頁首';
+    grip.style.cssText = 'cursor:grab;color:#94a3b8;font-size:16px;padding:0 2px';
+    grip.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      hdrPos = null;
+      lset({ [HDR_POS_KEY]: null });
+      hdrPlace(chip);
+    });
     const pill = (label, n, href) => {
       const a = doc.createElement('a');
       a.href = href;
+      a.draggable = false;
       const has = typeof n === 'number' && n > 0;
       a.textContent = label + ' 待包 ' + (typeof n === 'number' ? n : '–');
-      a.title = '點一下前往' + label + '裝箱頁';
+      a.title = '點一下前往' + label + '裝箱頁；按住拖曳可移動';
       a.style.cssText = 'padding:4px 12px;border-radius:999px;text-decoration:none;' + (has ? 'background:#ee4d2d;color:#fff' : 'background:#f1f5f9;color:#64748b');
       return a;
     };
-    chip.replaceChildren(pill('NDD', c.ndd, '/outbound-management/pack-to'), pill('FBS', c.fbs, '/outbound-management/pack-seller-to/list'));
+    chip.replaceChildren(grip, pill('NDD', c.ndd, '/outbound-management/pack-to'), pill('FBS', c.fbs, '/outbound-management/pack-seller-to/list'));
   }
   R.register({
     id: 'packing.headerCount',
@@ -1952,6 +2033,7 @@
       ctx.interval(tick, 15000);
       // SPX 換頁會重畫麵包屑：每秒確認一下位置還在（不發請求）
       ctx.interval(() => { if (last) renderHeaderCount(last); }, 1000);
+      ctx.on(root, 'resize', () => { const ch = doc.getElementById('sat-hdr-pack'); if (ch && hdrPos) { hdrPos = hdrClamp(ch, hdrPos); hdrPlace(ch); } });
       // 裝箱完成後馬上更新
       ctx.onApi(PATH.complete, () => setTimeout(() => tick(true), 1500));
       ctx.onApi(PATH.ctComplete, () => setTimeout(() => tick(true), 1500));

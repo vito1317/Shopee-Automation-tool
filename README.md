@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.45.1
+# 蝦皮自動化工具 v6.45.2
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.45.1-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.45.2-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.45.2 更新說明
+
+- 頁首的「NDD 待包／FBS 待包」可以按住拖曳到畫面任何位置，位置會記住（所有分頁共用）；雙擊左邊的 ⠿ 放回頁首麵包屑旁。拖完放開不會誤跳頁。
 
 ## v6.45.1 更新說明
 
