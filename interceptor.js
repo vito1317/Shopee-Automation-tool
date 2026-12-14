@@ -470,9 +470,9 @@
 
     // ---- 報到機：把 check_phone 的回應（只讀）交給擴充功能，讓客人勾選這次要拿的包裹 ----
     const CHECK_PHONE_PART = '/collection/check_in/check_phone';
-    function emitCheckPhone(text) {
+    let emitCheckPhone = function(text) {
         try { window.dispatchEvent(new CustomEvent('spx-ext-check-phone', { detail: String(text || '') })); } catch (e) {}
-    }
+    };
     // 客人勾選後：把報到頁 Vuex 裡的 check_in_list 件數／金額改成只算勾選的（只影響畫面顯示；
     // 蝦皮的 confirm_print 只送收件人資訊，不送件數金額）
     function findCheckInList(root, coSet, depth) {
@@ -511,22 +511,51 @@
         }
     });
 
-    const xhrOpenForCheckin = typeof XMLHttpRequest === 'function' ? XMLHttpRequest.prototype.open : null;
-    if (xhrOpenForCheckin) XMLHttpRequest.prototype.open = function(method, url) {
-        if (typeof url === 'string' && url.includes(CHECK_PHONE_PART)) {
-            this.addEventListener('load', function() {
-                if (this.status === 200) emitCheckPhone(this.responseText);
-            });
-        }
-        return xhrOpenForCheckin.apply(this, arguments);
+    // 其他插件也可能改寫 XHR／fetch；如果它們蓋掉我們又沒有往下傳，就收不到 check_phone。
+    // 所以每 2 秒檢查一次：我們的掛勾不在最外層就重新包一層（一律呼叫當時的版本，不會擋掉別人的）。
+    function hookCheckinXhr() {
+        if (typeof XMLHttpRequest !== 'function') return;
+        const current = XMLHttpRequest.prototype.open;
+        if (current && current.__satCheckin) return;
+        const wrapped = function(method, url) {
+            const u = typeof url === 'string' ? url : (url && url.href) || '';
+            if (u.includes(CHECK_PHONE_PART) && !this.__satCheckinHooked) {
+                this.__satCheckinHooked = true;
+                this.addEventListener('load', function() {
+                    if (this.status === 200) emitCheckPhone(this.responseText);
+                });
+            }
+            return current.apply(this, arguments);
+        };
+        wrapped.__satCheckin = true;
+        XMLHttpRequest.prototype.open = wrapped;
+    }
+    function hookCheckinFetch() {
+        const current = window.fetch;
+        if (typeof current !== 'function' || current.__satCheckin) return;
+        const wrapped = function(urlOrRequest) {
+            const p = current.apply(this, arguments);
+            const url = typeof urlOrRequest === 'string' ? urlOrRequest : (urlOrRequest && urlOrRequest.url) || String(urlOrRequest || '');
+            if (url.includes(CHECK_PHONE_PART)) {
+                p.then(r => { if (r && r.ok) r.clone().text().then(emitCheckPhone).catch(() => {}); }).catch(() => {});
+            }
+            return p;
+        };
+        wrapped.__satCheckin = true;
+        window.fetch = wrapped;
+    }
+    // 同一筆回應只交出一次（兩層掛勾都抓到時不重複）
+    let lastCheckPhoneText = '';
+    let lastCheckPhoneAt = 0;
+    const emitOnce = emitCheckPhone;
+    emitCheckPhone = function(text) {
+        const now = Date.now();
+        if (text === lastCheckPhoneText && now - lastCheckPhoneAt < 3000) return;
+        lastCheckPhoneText = text;
+        lastCheckPhoneAt = now;
+        emitOnce(text);
     };
-    const fetchForCheckin = window.fetch;
-    if (typeof fetchForCheckin === 'function') window.fetch = function(urlOrRequest) {
-        const p = fetchForCheckin.apply(this, arguments);
-        const url = typeof urlOrRequest === 'string' ? urlOrRequest : (urlOrRequest && urlOrRequest.url) || '';
-        if (url.includes(CHECK_PHONE_PART)) {
-            p.then(r => { if (r.ok) r.clone().text().then(emitCheckPhone).catch(() => {}); }).catch(() => {});
-        }
-        return p;
-    };
+    hookCheckinXhr();
+    hookCheckinFetch();
+    setInterval(() => { hookCheckinXhr(); hookCheckinFetch(); }, 2000);
 })();

@@ -78,7 +78,22 @@
         return e;
     }
 
+    // 其他插件或 SPX 也可能放全螢幕的東西（螢幕鍵盤、遮罩）；勾選畫面開著時一直保持在最上層
+    let topObserver = null;
+    function keepOnTop() {
+        if (topObserver) topObserver.disconnect();
+        const parent = overlay && overlay.parentNode;
+        if (!parent) return;
+        topObserver = new MutationObserver(() => {
+            if (!overlay) { topObserver.disconnect(); topObserver = null; return; }
+            if (!overlay.isConnected) { (document.body || document.documentElement).append(overlay); return; }
+            if (overlay.parentNode.lastElementChild !== overlay) overlay.parentNode.append(overlay);
+        });
+        topObserver.observe(parent, { childList: true });
+    }
+
     function close() {
+        if (topObserver) { topObserver.disconnect(); topObserver = null; }
         clearTimeout(closeTimer);
         demo = false;
         if (overlay) overlay.remove();
@@ -124,7 +139,7 @@
         if (!all.length) return;
         const single = all.length === 1; // 只有一件：顯示確認畫面
         const chosen = new Set(all.map(p => p.tracking));
-        const style = 'position:fixed;inset:0;z-index:2147483646;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;';
+        const style = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;font-family:system-ui,"Noto Sans TC",sans-serif;';
         overlay = el('div', { style: { cssText: style } });
         overlay.style.cssText = style;
         const box = el('div');
@@ -181,6 +196,8 @@
         box.append(row);
         overlay.append(box);
         (document.body || document.documentElement).append(overlay);
+        keepOnTop();
+        log('顯示勾選畫面', all.length, '件');
         refresh();
         // 客人走掉沒選：當作全部都拿
         const bump = () => {
