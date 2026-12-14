@@ -405,8 +405,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (!sender.tab) return false;
         task = handleRelay(request);
     } else {
-        // 測試連線只給設定頁用
-        if (sender.tab) return false;
+        // 測試連線只給設定頁用（設定頁可能開在分頁裡，所以看網址，不看有沒有 tab）
+        const optionsUrl = chrome.runtime.getURL('options.html');
+        if (!sender.url || !sender.url.startsWith(optionsUrl)) return false;
         task = handleV3Ping();
     }
     task.then(sendResponse, err => sendResponse({ ok: false, error: errorText(err) }));
