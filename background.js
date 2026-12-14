@@ -510,6 +510,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 一直跑到開關關掉或 service worker 被收掉；alarm 每 30 秒會把它叫回來。
 // 每圈都會呼叫 chrome.storage（擴充 API），service worker 就不會因閒置被停掉。
+// 背景列印目前的狀態（設定頁會顯示），狀態變了或每 30 秒才寫一次
+let bgLastState = '';
+let bgLastStateAt = 0;
+async function bgSetState(state) {
+    if (state === bgLastState && Date.now() - bgLastStateAt < 30000) return;
+    bgLastState = state;
+    bgLastStateAt = Date.now();
+    await chrome.storage.local.set({ bgPrintState: { state, at: Date.now() } });
+}
+
 async function bgPrintLoop() {
     if (bgPrintRunning) return;
     bgPrintRunning = true;
@@ -518,22 +528,23 @@ async function bgPrintLoop() {
     try {
         while (await bgPrintEnabled()) {
             const cfg = await getV3Config();
-            if (!cfg) { await sleep(10000); continue; }
+            if (!cfg) { await bgSetState('no_config'); await sleep(10000); continue; }
             if (!turtle.ok || Date.now() - turtleCheckedAt > 30000) {
                 turtle = await turtleOnline();
                 turtleCheckedAt = Date.now();
                 await chrome.storage.local.set({ bgPrintStatus: { turtle: turtle.ok, at: Date.now() } });
             }
             // Turtle 沒開就不領，工作留在佇列
-            if (!turtle.ok) { await sleep(5000); continue; }
+            if (!turtle.ok) { await bgSetState('no_turtle'); await sleep(5000); continue; }
             // 這台電腦已經開著 v3 列印站網頁：讓網頁印，背景暫停（避免同一台電腦出現兩個列印站）
-            if (await printStationTabOpen(cfg)) { await sleep(5000); continue; }
+            if (await printStationTabOpen(cfg)) { await bgSetState('paused_tab'); await sleep(5000); continue; }
             const station = await bgPrintStationName();
             // 回報這台的印表機清單，v3 列印站頁面才能替這台選印表機
             const askedAt = Date.now();
             const r = await v3Fetch(cfg, '/api/ext/print/claim', { station, wait: 15, printers: turtle.printers.filter(Boolean).slice(0, 40) }, 20000);
             // 被限流（429）或被防火牆擋（403）時等久一點，避免整間門市的連線一起被擋
-            if (!r.ok) { await sleep(r.error === 'rate_limited' || r.error === 'http_403' ? 30000 : 3000); continue; }
+            if (!r.ok) { await bgSetState('error:' + r.error); await sleep(r.error === 'rate_limited' || r.error === 'http_403' ? 30000 : 3000); continue; }
+            await bgSetState('running');
             const jobs = (r.data && r.data.jobs) || [];
             // 伺服器應該等到有工作或 15 秒才回；很快就空手回來時先等一下再問
             if (!jobs.length && Date.now() - askedAt < 3000) { await sleep(3000); continue; }
@@ -546,6 +557,7 @@ async function bgPrintLoop() {
         }
     } finally {
         bgPrintRunning = false;
+        await chrome.storage.local.set({ bgPrintState: { state: 'off', at: Date.now() } }).catch(() => {});
     }
 }
 

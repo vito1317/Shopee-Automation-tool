@@ -121,4 +121,24 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     loadV3Settings();
+    // ---- 背景列印狀態 ----
+    const bgLine = document.getElementById('bgPrintStateLine');
+    const BG_TEXT = {
+        off: '背景列印：未開啟（在插件選單「列印」卡片打開）',
+        running: '背景列印：運作中，等待列印工作',
+        no_config: '背景列印：還沒填 v3 網址和金鑰',
+        no_turtle: '背景列印：找不到 Turtle 列印程式，請確認這台電腦有開 Turtle',
+        paused_tab: '背景列印：暫停中。這台電腦開著 v3「列印站」網頁，工作由網頁列印；關掉列印站網頁就會改由背景列印'
+    };
+    function showBg(s) {
+        if (!bgLine) return;
+        if (!s || !s.state) { bgLine.textContent = BG_TEXT.off; return; }
+        const err = s.state.startsWith('error:') ? s.state.slice(6) : '';
+        bgLine.textContent = err ? '背景列印：連線失敗（' + v3ErrorText(err) + '），會自動重試' : (BG_TEXT[s.state] || '');
+        const age = Date.now() - (s.at || 0);
+        if (s.state !== 'off' && age > 120000) bgLine.textContent += '（狀態已超過 2 分鐘沒更新，插件可能沒在跑）';
+        bgLine.className = 'v3-status' + (err || s.state === 'no_turtle' ? ' error' : s.state === 'running' ? ' ok' : '');
+    }
+    chrome.storage.local.get('bgPrintState').then((r) => showBg(r.bgPrintState));
+    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.bgPrintState) showBg(ch.bgPrintState.newValue); });
 });

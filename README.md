@@ -1,9 +1,9 @@
 
 ---
-# 蝦皮自動化工具 v6.43.1
+# 蝦皮自動化工具 v6.43.2
 
 <div align="center">
-  <img src="https://img.shields.io/badge/版本-6.43.1-blue.svg" alt="版本">
+  <img src="https://img.shields.io/badge/版本-6.43.2-blue.svg" alt="版本">
   <img src="https://img.shields.io/badge/最後更新-2026年12月-blue.svg" alt="最後更新">
 </div>
 
@@ -30,6 +30,10 @@
 這是一個非官方的 Chrome 瀏覽器擴充功能，旨在自動化蝦皮內部物流平台 (`sp.spx.shopee.tw`) 的部分重複性操作，以提升工作效率。
 
 **注意：本工具僅供蝦皮內部員工使用，請勿外流。**
+
+## v6.43.2 更新說明
+
+- 設定頁的「v3 連線」下方會顯示背景列印目前的狀態：運作中、找不到 Turtle、還沒填金鑰，或因為這台電腦開著列印站網頁而暫停。
 
 ## v6.43.1 更新說明
 
