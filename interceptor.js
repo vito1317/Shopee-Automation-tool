@@ -489,26 +489,63 @@
         }
         return null;
     }
+    // 找 Vuex store：Vue 2（元素上的 __vue__）或 Vue 3（__vue_app__ 的 globalProperties.$store）
+    function findStore() {
+        for (const el of document.querySelectorAll('[data-v-app], #app, body > div')) {
+            const app = el.__vue_app__;
+            const s = app && app.config && app.config.globalProperties && app.config.globalProperties.$store;
+            if (s) return s;
+        }
+        for (const el of document.querySelectorAll('body *')) {
+            const vm = el.__vue__;
+            if (vm && vm.$store) return vm.$store;
+        }
+        return null;
+    }
+    let filterPlan = null;
+    let filterTimer = null;
+    function applyFilter(report) {
+        const plan = filterPlan;
+        if (!plan) return;
+        const coSet = new Set(Object.keys(plan.byCo));
+        const store = findStore();
+        const list = store && findCheckInList(store.state, coSet, 0);
+        let patched = 0;
+        if (list) {
+            for (const r of list) {
+                let rowCount = 0, rowAmount = 0, touched = false;
+                for (const o of (r && r.check_in_order_list) || []) {
+                    const v = plan.byCo[String(o && o.co_num)];
+                    if (!v) continue;
+                    touched = true;
+                    if (typeof o.order_count === 'number' && o.order_count !== v.count) { o.order_count = v.count; patched++; }
+                    if (typeof o.total_amount === 'number' && o.total_amount !== v.amount) { o.total_amount = v.amount; patched++; }
+                    rowCount += v.count; rowAmount += v.amount;
+                }
+                // 收件人那一列如果也有合計，一起改
+                if (touched && r) {
+                    if (typeof r.order_count === 'number' && r.order_count !== rowCount) { r.order_count = rowCount; patched++; }
+                    if (typeof r.total_amount === 'number' && r.total_amount !== rowAmount) { r.total_amount = rowAmount; patched++; }
+                }
+            }
+        }
+        if (report) {
+            try { window.dispatchEvent(new CustomEvent('spx-ext-checkin-filter-result', { detail: JSON.stringify({ store: !!store, list: !!list, patched }) })); } catch (e) {}
+        }
+    }
     if (typeof window.addEventListener === 'function') window.addEventListener('spx-ext-checkin-filter', e => {
         let plan;
         try { plan = JSON.parse(e.detail); } catch (err) { return; }
         if (!plan || typeof plan.byCo !== 'object') return;
-        const coSet = new Set(Object.keys(plan.byCo));
-        let store = null;
-        for (const el of document.querySelectorAll('body *')) {
-            const vm = el.__vue__;
-            if (vm && vm.$store) { store = vm.$store; break; }
-        }
-        const list = store && findCheckInList(store.state, coSet, 0);
-        if (!list) return;
-        for (const r of list) {
-            for (const o of (r && r.check_in_order_list) || []) {
-                const v = plan.byCo[String(o && o.co_num)];
-                if (!v) continue;
-                if (typeof o.order_count === 'number') o.order_count = v.count;
-                if (typeof o.total_amount === 'number') o.total_amount = v.amount;
-            }
-        }
+        filterPlan = plan;
+        applyFilter(true);
+        // SPX 之後可能重新載入資料把件數蓋回去：20 秒內持續套用
+        clearInterval(filterTimer);
+        const until = Date.now() + 20000;
+        filterTimer = setInterval(() => {
+            if (Date.now() > until) { clearInterval(filterTimer); filterPlan = null; return; }
+            applyFilter(false);
+        }, 400);
     });
 
     // 其他插件也可能改寫 XHR／fetch；如果它們蓋掉我們又沒有往下傳，就收不到 check_phone。

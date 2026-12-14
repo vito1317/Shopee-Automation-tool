@@ -123,6 +123,7 @@
         }
         try { window.dispatchEvent(new CustomEvent('spx-ext-checkin-filter', { detail: JSON.stringify({ byCo }) })); } catch (e) {}
     }
+    window.addEventListener('spx-ext-checkin-filter-result', e => log('過濾結果', e.detail));
 
     function save(all, chosen) {
         if (demo) { log('預覽模式：不送出'); return; }
@@ -235,8 +236,26 @@
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
         currentGroups = groups;
-        show(groups);
+        showAfterVerify(groups);
     });
+
+    // 流程：輸入手機 → 驗證身分（驗證碼／證件）→ 進到包裹確認頁 → 這時才讓客人勾選。
+    // 太早顯示的話，SPX 驗證完會重新載入包裹資料，把過濾過的件數／金額蓋回去。
+    let pendingTimer = null;
+    function showAfterVerify(groups) {
+        clearInterval(pendingTimer);
+        const started = Date.now();
+        const visible = (sel) => [...document.querySelectorAll(sel)].some(el => el.offsetParent !== null || el.getClientRects().length > 0);
+        log('等驗證身分完成、進到包裹頁再顯示');
+        pendingTimer = setInterval(() => {
+            if (Date.now() - started > 3 * 60 * 1000) { clearInterval(pendingTimer); log('等太久，取消勾選畫面'); return; }
+            if (visible('.sp-check-in-pin-verification')) return; // 還在驗證
+            if (visible('.sp-parcel-collection')) {
+                clearInterval(pendingTimer);
+                show(groups);
+            }
+        }, 300);
+    }
     log('已載入，開關', enabled ? '開' : '（讀取中）');
 
     // 插件設定頁的「預覽」：用假包裹顯示勾選畫面（不查蝦皮、不送 v3）
