@@ -342,7 +342,8 @@ window.addEventListener('DOMContentLoaded', () => {
     let cashInputTimer = null;
     document.addEventListener('input', (event) => {
         const target = event.target;
-        if (!target || !target.closest || !target.closest('.cash-received, [class*="form-item"]')) return;
+        // 收款視窗的實收欄位（新舊版 SPX 的 class 不同，只要是可輸入的欄位就等它停下來再唸找零）
+        if (!target || target.tagName !== 'INPUT' || target.disabled || target.readOnly) return;
         if (!isCheckoutUrl(window.location.href) || checkoutDataProcessingIntervalId === null) return;
         lastCashInputAt = Date.now();
         clearTimeout(cashInputTimer);

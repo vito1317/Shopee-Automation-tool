@@ -46,7 +46,9 @@
         const labels = root.querySelectorAll('label, [class*="form-item-label"]');
         for (const label of labels) {
             if (!pattern.test(text(label))) continue;
-            const item = label.closest('[class*="form-item"]:not([class*="form-item-label"])') || label.parentElement;
+            // 標籤本身的 class 也可能含 form-item（例如 xx-form-item__label），從父層開始找，避免拿到標籤自己
+            const up = label.parentElement;
+            const item = (up && up.closest('[class*="form-item"]:not([class*="label"])')) || up;
             if (item) return item;
         }
         return null;
@@ -100,21 +102,42 @@
     // 注意：在 SPX 收款視窗（chunk 5666）裡，cash-received／cash-change 是 Vue 的 key，不是 class，
     // 所以 .cash-received／.cash-change 在這個視窗一定找不到，實際上靠的是下面的標籤後備。這不是 bug。
     function readCashInput(root) {
-        const item = root.querySelector('.cash-received') || findFieldByLabel(root, /實收|收取|cash received/i);
-        const input = item && item.querySelector('input');
+        const item = root.querySelector('.cash-received') || findFieldByLabel(root, /實收|收取|收款金額|收到|顧客支付|客人付|cash received/i);
+        let input = item && item.querySelector('input');
+        if (!input) {
+            // 標籤對不到時：在找零欄位所在的收款視窗裡，找唯一一個可以輸入的金額欄
+            const change = changeItem(root);
+            const anchor = change || [...root.querySelectorAll('.total-collection-content')].find(isVisible);
+            const box = anchor && (anchor.closest('form, [role="dialog"], [class*="modal"], [class*="dialog"], [class*="drawer"]') || anchor.parentElement);
+            if (box) {
+                const editable = [...box.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])')]
+                    .filter(el => !el.disabled && !el.readOnly && !(change && change.contains(el)) && isVisible(el));
+                if (editable.length === 1) input = editable[0];
+            }
+        }
         return input ? input.value.trim() : '';
     }
 
-    // 找零：收款視窗的 cash-change 欄位。只有店員已輸入實收金額、且找零不是負數時才回傳。
+    function changeItem(root) {
+        return root.querySelector('.cash-change') || findFieldByLabel(root, /找零|^\s*change\b/i);
+    }
+
+    // 找零：收款視窗的 cash-change 欄位。店員已輸入實收金額，或找零已經大於 0 時才回傳（避免還沒收錢就唸「找 0 元」）。
     function readChange(root) {
-        if (readCashInput(root) === '') return null;
-        const item = root.querySelector('.cash-change') || findFieldByLabel(root, /找零|^\s*change\b/i);
-        if (!item || !isVisible(item)) return null;
-        // SPX 的找零是 disabled 的 <input value>，textContent 是空的 → 先讀 input 的值
-        const input = item.querySelector('input');
-        const raw = input && input.value.trim() !== '' ? input.value : fieldValue(item);
-        const n = parseAmount(raw);
-        return n !== null && n >= 0 ? n : null;
+        const cash = readCashInput(root);
+        const item = changeItem(root);
+        if (item && isVisible(item)) {
+            // SPX 的找零是 disabled 的 <input value>，textContent 是空的 → 先讀 input 的值
+            const input = item.querySelector('input');
+            const raw = input && input.value.trim() !== '' ? input.value : fieldValue(item);
+            const n = parseAmount(raw);
+            if (n !== null && n >= 0 && (cash !== '' || n > 0)) return n;
+            return null;
+        }
+        // 沒有找零欄位：用實收減總金額自己算
+        const paid = parseAmount(cash), total = readTotal(root);
+        if (cash !== '' && paid !== null && total !== null && paid >= total) return paid - total;
+        return null;
     }
 
     // 身分驗證狀態：SPX 在結帳頁寫成 class「id-verification--狀態」。
