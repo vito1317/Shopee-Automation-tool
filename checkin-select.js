@@ -11,6 +11,8 @@
     const AUTO_CLOSE_MS = 90000;
     const MAX_LOOKUPS = 10;
     let enabled = false;
+    let kioskMode = false;
+    let settingsLoaded = false;
     let overlay = null;
     let closeTimer = null;
     let lastPhoneKey = '';
@@ -20,6 +22,8 @@
             // 開關放在「報到機」卡片：報到機模式開著就算數（報到機功能不看總開關）
             chrome.storage.sync.get(['featureCheckinSelectEnabled', 'masterEnabled', 'kioskModeEnabled'], d => {
                 enabled = d.featureCheckinSelectEnabled === true && (d.kioskModeEnabled === true || d.masterEnabled !== false);
+                kioskMode = d.kioskModeEnabled === true;
+                settingsLoaded = true;
             });
         } catch (e) { enabled = false; }
     }
@@ -342,6 +346,14 @@
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
         if (!groups.some(g => g.parcels.length)) {
+            // 報到機帳號查不到：請同店的櫃檯電腦代查
+            const viaCounter = await askCounter(list.slice(0, 5));
+            if (viaCounter) {
+                groups.length = 0;
+                groups.push(...viaCounter);
+            }
+        }
+        if (!groups.some(g => g.parcels.length)) {
             const s = lookupStats;
             diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的') +
                 '｜報到單 ' + s.co + ' 張、查回 ' + s.rows + ' 筆、對到 ' + s.mine + ' 筆' +
@@ -351,6 +363,65 @@
         currentGroups = groups;
         showAfterVerify(groups);
     });
+
+    // 報到機：把報到單號交給 v3，等櫃檯電腦用它自己的蝦皮帳號查好傳回來（最多約 25 秒）
+    async function askCounter(recipients) {
+        const perRecipient = recipients.map(r => [...new Set((r.check_in_order_list || []).map(o => String((o && o.co_num) || '')).filter(Boolean))]);
+        const coNums = [...new Set(perRecipient.flat())].slice(0, 10);
+        if (!coNums.length) return null;
+        diag('報到機查不到逐件包裹（' + (lastLookupNote || '查詢結果是空的') + '），請櫃檯電腦代查中…');
+        let r;
+        try {
+            r = await new Promise(res => chrome.runtime.sendMessage({ type: 'lookup:ask', coNums }, x => { void chrome.runtime.lastError; res(x || { ok: false, error: 'no_response' }); }));
+        } catch (e) { r = { ok: false, error: 'invalidated' }; }
+        if (!r.ok) { lastLookupNote += '｜櫃檯代查失敗：' + r.error; return null; }
+        if (r.status !== 'done' || !r.parcels.length) {
+            const why = { unclaimed: '沒有櫃檯電腦回應（櫃檯要開著蝦皮分頁、報到機模式關閉、v3 已連線）', timeout: '櫃檯電腦逾時', failed: '櫃檯電腦也查不到：' + (r.error || ''), gone: '請求過期' }[r.status] || r.status;
+            lastLookupNote += '｜櫃檯代查：' + why;
+            return null;
+        }
+        return perRecipient.map((cos, i) => {
+            const parcels = r.parcels.filter(p => cos.includes(p.co) || (!p.co && i === 0));
+            for (const p of parcels) if (!p.co) p.co = cos[0] || '';
+            parcels.coNums = cos;
+            return { parcels };
+        });
+    }
+
+    // 櫃檯電腦（不是報到機模式）：幫報到機代查。同一台電腦只有一個蝦皮分頁負責（Web Locks）
+    async function counterLoop() {
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        for (;;) {
+            if (!settingsLoaded || kioskMode) { await sleep(15000); continue; }
+            let r;
+            try {
+                r = await new Promise(res => chrome.runtime.sendMessage({ type: 'lookup:claim' }, x => { void chrome.runtime.lastError; res(x || { ok: false, error: 'no_response' }); }));
+            } catch (e) { return; } // 擴充功能重新載入：這份舊程式停下
+            if (!r.ok) { await sleep(r.error === 'not_configured' || r.error === 'permission' || r.error === 'unauthorized' ? 60000 : 5000); continue; }
+            if (!r.job) continue;
+            const out = [];
+            let error = null;
+            try {
+                for (const co of r.job.coNums) {
+                    lastLookupNote = '';
+                    const rows = await pendingRows(co);
+                    if (!rows.length && lastLookupNote) { error = lastLookupNote; continue; }
+                    const mine = rows.filter(x => String(x.co_num || '') === co);
+                    for (const x of (mine.length ? mine : rows)) {
+                        const tn = String(x.shipment_id || x.scan_tracking_number || '').toUpperCase().trim();
+                        if (tn && !out.some(p => p.tracking === tn)) out.push({ tracking: tn, cod: amountOf(x), co });
+                    }
+                }
+            } catch (e) { error = '查詢錯誤'; }
+            log('幫報到機代查', r.job.coNums.length, '張報到單，', out.length, '件');
+            try { chrome.runtime.sendMessage({ type: 'lookup:result', id: r.job.id, parcels: out, error: out.length ? null : (error || '查不到包裹') }, () => void chrome.runtime.lastError); } catch (e) { return; }
+        }
+    }
+    if (window.top === window && navigator.locks) {
+        setTimeout(() => {
+            navigator.locks.request('sat-pickup-lookup-counter', () => counterLoop()).catch(() => {});
+        }, 3000);
+    }
 
     // 流程：輸入手機 → 驗證身分（驗證碼／證件）→ 進到包裹確認頁 → 這時才讓客人勾選。
     // 太早顯示的話，SPX 驗證完會重新載入包裹資料，把過濾過的件數／金額蓋回去。

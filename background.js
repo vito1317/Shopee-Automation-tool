@@ -192,7 +192,7 @@ const OFFSCREEN_PATH = 'vision/offscreen.html';
 const V3_FETCH_TIMEOUT_MS = 5000;
 const V3_TRACKING_RE = /^[A-Z0-9]{8,30}$/;
 const V3_PACKAGING = ['紙箱', '塑膠袋', '信封袋'];
-const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get']);
+const APPEARANCE_MESSAGE_TYPES = new Set(['vision:analyze', 'v3:lookup', 'v3:ping', 'relay:take', 'relay:ack', 'relay:session', 'pickup:save', 'pickup:get', 'lookup:ask', 'lookup:claim', 'lookup:result']);
 let offscreenCreating = null;
 
 function errorText(err) {
@@ -406,6 +406,49 @@ async function handleRelay(request) {
     return v3Fetch(cfg, '/api/ext/relay/session', active ? { active: true, task, parcels, suffix } : { active: false });
 }
 
+// ---- 櫃檯代查：報到機帳號查不到逐件包裹時，請同店櫃檯電腦（店員帳號、在它自己的蝦皮分頁裡查）代查 ----
+// 只傳報到單號、物流單號、金額；不傳姓名電話，也不搬任何蝦皮登入資訊。
+const CO_RE = /^[A-Za-z0-9-]{3,40}$/;
+async function handleLookup(request) {
+    const cfg = await getV3Config();
+    if (!cfg) return { ok: false, error: 'not_configured' };
+    if (request.type === 'lookup:ask') {
+        const coNums = (Array.isArray(request.coNums) ? request.coNums : []).map(String).filter(c => CO_RE.test(c)).slice(0, 10);
+        if (!coNums.length) return { ok: false, error: 'empty' };
+        const r = await v3Fetch(cfg, '/api/ext/pickup-lookup', { co_nums: coNums });
+        if (!r.ok) return r;
+        const id = Number(r.data && r.data.id);
+        if (!(id > 0)) return { ok: false, error: 'bad_response' };
+        // 最多等約 25 秒（每次伺服器掛 8 秒）
+        for (let i = 0; i < 3; i++) {
+            const s = await v3Fetch(cfg, '/api/ext/pickup-lookup/' + id + '?wait=8', undefined, 12000);
+            if (!s.ok) return s;
+            const st = s.data && s.data.status;
+            if (st === 'done' || st === 'failed' || st === 'unclaimed' || st === 'gone') {
+                const parcels = (Array.isArray(s.data.parcels) ? s.data.parcels : []).slice(0, 60)
+                    .map(p => ({ tracking: String((p && p.tracking) || '').toUpperCase(), cod: Math.max(0, Math.round(Number(p && p.cod) || 0)), co: String((p && p.co) || '') }))
+                    .filter(p => RELAY_CODE_RE.test(p.tracking));
+                return { ok: true, status: st, parcels, error: s.data.error || null };
+            }
+        }
+        return { ok: true, status: 'timeout', parcels: [] };
+    }
+    if (request.type === 'lookup:claim') {
+        const r = await v3Fetch(cfg, '/api/ext/pickup-lookup/claim', { wait: 12 }, 16000);
+        if (!r.ok) return r;
+        const job = r.data && r.data.job;
+        if (!job || !(Number(job.id) > 0)) return { ok: true, job: null };
+        return { ok: true, job: { id: Number(job.id), coNums: (job.co_nums || []).map(String).filter(c => CO_RE.test(c)).slice(0, 10) } };
+    }
+    // lookup:result
+    const id = Math.floor(Number(request.id));
+    if (!(id > 0)) return { ok: false, error: 'bad_request' };
+    const parcels = (Array.isArray(request.parcels) ? request.parcels : []).slice(0, 60)
+        .map(p => ({ tracking: String((p && p.tracking) || '').toUpperCase(), cod: Math.max(0, Math.round(Number(p && p.cod) || 0)), co: CO_RE.test(String((p && p.co) || '')) ? String(p.co) : '' }))
+        .filter(p => RELAY_CODE_RE.test(p.tracking));
+    return v3Fetch(cfg, '/api/ext/pickup-lookup/' + id + '/result', { parcels, error: request.error ? cleanText(request.error, 120) : null });
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (!request || request.target === 'offscreen' || !APPEARANCE_MESSAGE_TYPES.has(request.type)) return false;
     if (!sender || sender.id !== chrome.runtime.id) return false;
@@ -418,6 +461,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     } else if (request.type.startsWith('relay:') || request.type.startsWith('pickup:')) {
         if (!sender.tab) return false;
         task = handleRelay(request);
+    } else if (request.type.startsWith('lookup:')) {
+        if (!sender.tab) return false;
+        task = handleLookup(request);
     } else {
         // 測試連線只給設定頁用（設定頁可能開在分頁裡，所以看網址，不看有沒有 tab）
         const optionsUrl = chrome.runtime.getURL('options.html');
