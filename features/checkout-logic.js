@@ -50,6 +50,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // 可自訂的播報文字（core/tts-texts.js）；沒載入時用預設
+  const TT = (k, v, d) => { const s = (typeof globalThis !== 'undefined' ? globalThis : {}).SatTTS; return s ? s.t(k, v) : d; };
+
   const NEW_PAYMENT_VERIFIED = false;
   const NEW_CLEAR_ALL_VERIFIED = false;
   const ARM_MS = 120000;
@@ -238,25 +241,29 @@
     const cash = callNeedsCash(o.status, o.total, o.pendingCod);
     const withSlip = o.withSlip !== false;
     const withSign = o.withSign !== false;
-    let body = '請至櫃台確認您的包裹姓名';
+    let body;
     let tail = '';
     let coversRecycle = false;
     let coversIdSign = false;
     if (o.status === 'need-verify-id') {
-      body += '並備妥您的實體身份證件' + (cash ? '及現金' : '');
+      body = cash
+        ? TT('call.idCash', { 頭: head }, head + '，請至櫃台確認您的包裹姓名並備妥您的實體身份證件及現金')
+        : TT('call.id', { 頭: head }, head + '，請至櫃台確認您的包裹姓名並備妥您的實體身份證件');
       if (withSign || withSlip) {
-        tail = '號碼單請簽名後交給門市人員，謝謝您的配合';
+        tail = TT('call.tailSign', {}, '號碼單請簽名後交給門市人員，謝謝您的配合');
         coversRecycle = true; // 號碼單交給門市人員，不再另外提醒丟回收籃
         coversIdSign = true;
       }
     } else {
-      if (cash) body += '並備妥您的現金';
+      body = cash
+        ? TT('call.cash', { 頭: head }, head + '，請至櫃台確認您的包裹姓名並備妥您的現金')
+        : TT('call.plain', { 頭: head }, head + '，請至櫃台確認您的包裹姓名');
       if (withSlip) {
-        tail = '號碼單請幫我丟至旁邊的回收盒，謝謝您的配合';
+        tail = TT('call.tailRecycle', {}, '號碼單請幫我丟至旁邊的回收盒，謝謝您的配合');
         coversRecycle = true;
       }
     }
-    return { text: head + '，' + body + (tail ? '。' + tail : ''), coversRecycle, coversIdSign, cash };
+    return { text: body + (tail ? '。' + tail : ''), coversRecycle, coversIdSign, cash };
   }
   function buildCallScript(o) {
     return callScriptInfo(o).text;

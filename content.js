@@ -579,8 +579,14 @@ window.addEventListener('DOMContentLoaded', () => {
         return phrases;
     }
 
-    const RECYCLE_SLIP_PHRASE = '號碼單請放入回收籃';
-    const ID_SIGN_PHRASE = '請出示證件並簽名';
+    // 可自訂（core/tts-texts.js）
+    const tts = (k, v, d) => (G.SatTTS ? G.SatTTS.t(k, v) : d);
+    let RECYCLE_SLIP_PHRASE = tts('checkout.recycle', {}, '號碼單請放入回收籃');
+    let ID_SIGN_PHRASE = tts('checkout.idSign', {}, '請出示證件並簽名');
+    setTimeout(() => {
+        RECYCLE_SLIP_PHRASE = tts('checkout.recycle', {}, '號碼單請放入回收籃');
+        ID_SIGN_PHRASE = tts('checkout.idSign', {}, '請出示證件並簽名');
+    }, 2000);
     const ID_STATUS_SETTLE_MS = 1500;    // 狀態要穩定這麼久才提醒（店員可能正在輸入驗證碼）
 
     // 要看證件時提醒簽名，每筆結帳一次
@@ -812,7 +818,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
         const newTotalCollectionValues = [];
         if (data.total !== null && data.total !== undefined) {
-            const phrase = `總金額 ${reader.formatAmount(data.total)} 元`;
+            const phrase = tts('checkout.total', { 金額: reader.formatAmount(data.total) }, `總金額 ${reader.formatAmount(data.total)} 元`);
             if (!spokenPhrasesThisSession.has(phrase)) {
                 newTotalCollectionValues.push(phrase);
                 spokenPhrasesThisSession.add(phrase);
@@ -823,7 +829,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const cashInputSettled = Date.now() - lastCashInputAt >= CASH_INPUT_SETTLE_MS - 100;
         if (data.change !== null && data.change !== undefined && cashInputSettled) {
             // 同一筆收款，實收金額改了就重新播報找零。
-            const phrase = `找 ${reader.formatAmount(data.change)} 元`;
+            const phrase = tts('checkout.change', { 金額: reader.formatAmount(data.change) }, `找 ${reader.formatAmount(data.change)} 元`);
             const key = `${phrase}|${data.cashInput}`;
             if (!spokenPhrasesThisSession.has(key)) {
                 newChangeAmountsToSpeak.push(phrase);

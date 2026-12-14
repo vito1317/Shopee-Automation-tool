@@ -50,6 +50,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // 可自訂的播報文字（core/tts-texts.js）；沒載入時用預設
+  const TT = (k, v, d) => { const s = (typeof globalThis !== 'undefined' ? globalThis : {}).SatTTS; return s ? s.t(k, v) : d; };
+
   const ARM_MS = 90000;
   const LABEL_FALLBACK_MS = 2500;
   const PENDING_MAX_AGE_MS = 10 * 60 * 1000;
@@ -153,7 +156,9 @@
   function buildFailureSentence(reason, N, kind) {
     if (kind === 'boxto') return boxToFailureSentence(reason);
     const r = String(reason || '').trim();
-    return '錯誤：' + (r || '刷件失敗') + '，目前 ' + Math.max(0, Number(N) || 0) + ' 件';
+    const why = r || '刷件失敗';
+    const count = Math.max(0, Number(N) || 0);
+    return TT('pack.error', { 原因: why, 件數: count }, '錯誤：' + why + '，目前 ' + count + ' 件');
   }
   function boxToFailureSentence(message) {
     const m = String(message == null ? '' : message).replace(/\s+/g, ' ').trim().slice(0, 20);
@@ -163,7 +168,9 @@
     o = o || {};
     const n = Math.max(0, Number(N) || 0);
     if (o.kind === 'fbs') return '完成裝箱，共 ' + n + ' 張';
-    return (o.naked ? '裸箱已裝箱完成' : '完成裝箱') + '，共 ' + n + ' 件';
+    return o.naked
+      ? TT('pack.naked', { 件數: n }, '裸箱已裝箱完成，共 ' + n + ' 件')
+      : TT('pack.done', { 件數: n }, '完成裝箱，共 ' + n + ' 件');
   }
 
   // 「掃碼偵測」輸入框：包裹單號與物流箱 RFID 刷在同一格（SPX Point 的 all_pack_input）

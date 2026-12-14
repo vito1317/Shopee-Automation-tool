@@ -46,6 +46,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // 可自訂的播報文字（core/tts-texts.js）；沒載入時用預設
+  const TT = (k, v, d) => { const s = (typeof globalThis !== 'undefined' ? globalThis : {}).SatTTS; return s ? s.t(k, v) : d; };
+
   // ---------- 按鍵對應 ----------
   function codeToAction(code) {
     const c = String(code || '');
@@ -203,38 +206,40 @@
     verifyIdOff: '本店未開放',
     verifyCancel: '取消取件',
     verifyCancelDesc: '沒有驗證碼及身分證件',
-    verifySayWithId: '您有0元包裹，請選擇驗證身分方式。按 1 蝦皮驗證碼，按 2 實體身分證件，按 3 取消取件。',
-    verifySayNoId: '您有0元包裹，請輸入蝦皮驗證碼。按 1 蝦皮驗證碼，按 3 取消取件。',
-    verifyPinChosen: '請輸入驗證碼來驗證身份，若無驗證碼請點選右下方按鈕操作',
+    get verifySayWithId() { return TT('kiosk.verifyWithId', {}, '您有0元包裹，請選擇驗證身分方式。按 1 蝦皮驗證碼，按 2 實體身分證件，按 3 取消取件。'); },
+    get verifySayNoId() { return TT('kiosk.verifyNoId', {}, '您有0元包裹，請輸入蝦皮驗證碼。按 1 蝦皮驗證碼，按 3 取消取件。'); },
+    get verifyPinChosen() { return TT('kiosk.pinChosen', {}, '請輸入驗證碼來驗證身份，若無驗證碼請點選右下方按鈕操作'); },
     pinScreenTitle: '請輸入取件驗證碼(輸入驗證碼無須出示身分證件)',
     pinScreenIdBtn: '改用實體身分證件驗證身分 ▶',
     pinScreenCancel: '無攜帶證件，取消取件 ▶',
-    verifyIdChosen: '請到櫃台出示收件人的身分證件',
-    pinWrong: '驗證碼錯誤，請再輸入一次',
-    pinFailed: '驗證失敗，請再試一次或洽櫃台',
+    get verifyIdChosen() { return TT('kiosk.idChosen', {}, '請到櫃台出示收件人的身分證件'); },
+    get pinWrong() { return TT('kiosk.pinWrong', {}, '驗證碼錯誤，請再輸入一次'); },
+    get pinFailed() { return TT('kiosk.pinFailed', {}, '驗證失敗，請再試一次或洽櫃台'); },
     reopen: '改用其他方式',
     // 現金／證件確認（SPX Point 樣式）
     cashTitle: '請確認身上現金是否足夠？',
     cashBody: (amt, count) => (count ? '共' + count + '件包裹，' : '') + '總付款金額$' + amt + '元',
-    cashSay: (amt, partialOk) => '請備好足夠現金。總付款金額 ' + amt + ' 元，請確認身上現金是否足夠。按 1 足夠，按 2 不足' + (partialOk ? '，按 3 非全領。' : '。'),
+    cashSay: (amt, partialOk) => TT('kiosk.cash', { 金額: amt }, '請備好足夠現金。總付款金額 ' + amt + ' 元，請確認身上現金是否足夠。') + '按 1 足夠，按 2 不足' + (partialOk ? '，按 3 非全領。' : '。'),
     cashOk: '足夠',
     cashNo: '不足',
     cashPartial: '非全領',
     cashNoTitle: '請備足現金再進行報到',
-    cashNoSay: '請備足您的現金再進行報到',
+    get cashNoSay() { return TT('kiosk.cashNo', {}, '請備足您的現金再進行報到'); },
     backHomeLabel: '回首頁',
     partialLines: ['請列印後至櫃檯告知', '要取貨的包裹金額即可'],
     partialThanks: '謝謝您的配合',
     partialOk: '已了解',
     partialBackLabel: '跳轉包裹資訊',
-    cashPartialSay: '請列印後至櫃檯告知要領取的包裹金額',
+    get cashPartialSay() { return TT('kiosk.cashPartial', {}, '請列印後至櫃檯告知要領取的包裹金額'); },
     idTitle: '請確認是否有攜帶實體證件？',
-    idSay: (withCash) => (withCash ? '請備好足夠現金及實體身分證件。' : '請備好實體身分證件。') + '請確認是否有攜帶實體證件？按 1 有攜帶，按 2 未帶。',
+    idSay: (withCash) => (withCash
+      ? TT('kiosk.idCash', {}, '請備好足夠現金及實體身分證件。請確認是否有攜帶實體證件？')
+      : TT('kiosk.id', {}, '請備好實體身分證件。請確認是否有攜帶實體證件？')) + '按 1 有攜帶，按 2 未帶。',
     idOk: '有攜帶',
     idNo: '未帶',
     idNoTitle: '請備足證件再進行報到',
-    idNoSay: '請備足您的證件再進行報到',
-    parcelSayPlain: '請確認包裹資訊無誤後在按下列印',
+    get idNoSay() { return TT('kiosk.idNo', {}, '請備足您的證件再進行報到'); },
+    get parcelSayPlain() { return TT('kiosk.parcelPlain', {}, '請確認包裹資訊無誤後在按下列印'); },
     infoAmountLabel: '總共需付款金額：',
     infoCountLabel: '送達門市包裹數量：',
     holdHint: '請勿連續點擊，耐心等候！',
@@ -250,9 +255,9 @@
     countdown: (mmss) => '距離打烊還有 ' + mmss + '，請盡快完成報到',
     paused: '（店員暫停打烊畫面中）',
     reopenAt: (hhmm) => '將於 ' + hhmm + ' 開始營業',
-    sayWarn: (n) => '本店將於 ' + n + ' 分鐘後打烊，請盡快完成報到',
-    sayFive: '本店將於 5 分鐘後打烊',
-    sayClosed: '本店已打烊，謝謝光臨',
+    sayWarn: (n) => TT('kiosk.closeWarn', { 分鐘: n }, '本店將於 ' + n + ' 分鐘後打烊，請盡快完成報到'),
+    get sayFive() { return TT('kiosk.closeFive', {}, '本店將於 5 分鐘後打烊'); },
+    get sayClosed() { return TT('kiosk.closed', {}, '本店已打烊，謝謝光臨'); },
   });
 
   function successSentence(o) {

@@ -105,6 +105,39 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    // ---- 用 v3 帳號登入：開 v3 的連線頁（沒登入會先到登入頁），按「連線插件」後 v3 直接把金鑰交給插件 ----
+    const V3_DEFAULT_BASE = 'https://spx.vito1317.com';
+    const v3LoginButton = document.getElementById('v3LoginButton');
+    if (v3LoginButton) v3LoginButton.addEventListener('click', () => {
+        const base = normalizeV3Base(v3BaseUrlInput.value) || V3_DEFAULT_BASE;
+        if (originOf(base) !== V3_DEFAULT_BASE) {
+            showV3Status('自動登入只支援 ' + V3_DEFAULT_BASE + '；其他網址請手動填金鑰', 'error');
+            return;
+        }
+        chrome.permissions.request({ origins: [originOf(base) + '/*'] }, (granted) => {
+            if (chrome.runtime.lastError || !granted) {
+                showV3Status('未取得連線到 ' + new URL(base).host + ' 的權限', 'error');
+                return;
+            }
+            const bytes = crypto.getRandomValues(new Uint8Array(24));
+            const state = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            chrome.storage.session.set({ v3ConnectPending: { state, base, at: Date.now() } }, () => {
+                chrome.tabs.create({ url: base + '/extension/connect?ext=' + chrome.runtime.id + '&state=' + encodeURIComponent(state) });
+                showV3Status('已開啟 v3 登入頁，請在那一頁按「連線插件」…');
+            });
+        });
+    });
+    // 連線成功（背景程式存好金鑰）就更新畫面
+    chrome.storage.onChanged.addListener((ch, area) => {
+        if (area !== 'local' || !ch.v3Token || !ch.v3Token.newValue) return;
+        loadV3Settings();
+        chrome.runtime.sendMessage({ type: 'v3:ping' }, (response) => {
+            if (chrome.runtime.lastError || !response) return;
+            if (response.ok) showV3Status('已連線：' + (response.store || '（未命名門市）'), 'ok');
+            else showV3Status(v3ErrorText(response.error), 'error');
+        });
+    });
+
     v3ClearButton.addEventListener('click', () => {
         chrome.storage.local.get('v3BaseUrl', ({ v3BaseUrl }) => {
             const base = normalizeV3Base(v3BaseUrl);

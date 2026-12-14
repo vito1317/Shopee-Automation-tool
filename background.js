@@ -259,6 +259,27 @@ function normalizeV3Base(raw) {
     }
 }
 
+// ---- 用 v3 帳號登入：v3 的連線頁（externally_connectable）把剛發的門市金鑰交過來 ----
+// 只接受：來自設定頁剛開的那個網域、state 對得上、10 分鐘內。金鑰只存 chrome.storage.local。
+if (chrome.runtime.onMessageExternal) chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+    if (!msg || msg.type !== 'v3:connect') return false;
+    (async () => {
+        const { v3ConnectPending: p } = await chrome.storage.session.get('v3ConnectPending');
+        const origin = sender && (sender.origin || (sender.url ? new URL(sender.url).origin : ''));
+        if (!p || Date.now() - Number(p.at) > 10 * 60 * 1000) return { ok: false, error: '請從插件設定頁重新按「用 v3 帳號登入」' };
+        if (typeof msg.state !== 'string' || msg.state !== p.state) return { ok: false, error: '驗證碼不符' };
+        const base = normalizeV3Base(p.base);
+        if (!base || origin !== new URL(base).origin || normalizeV3Base(msg.base) !== base) return { ok: false, error: '網址不符' };
+        if (typeof msg.token !== 'string' || !/^spx_[A-Za-z0-9]{20,96}$/.test(msg.token)) return { ok: false, error: '金鑰格式不正確' };
+        await chrome.storage.session.remove('v3ConnectPending');
+        await chrome.storage.local.set({ v3BaseUrl: base, v3Token: msg.token });
+        // 關掉那個分頁
+        if (sender.tab && sender.tab.id != null) setTimeout(() => { chrome.tabs.remove(sender.tab.id).catch(() => {}); }, 1800);
+        return { ok: true };
+    })().then(sendResponse, err => sendResponse({ ok: false, error: errorText(err) }));
+    return true;
+});
+
 // 連線設定只放 chrome.storage.local（不同步、不寫 log）。
 async function getV3Config() {
     const { v3BaseUrl, v3Token } = await chrome.storage.local.get(['v3BaseUrl', 'v3Token']);
@@ -346,8 +367,32 @@ async function handleV3Ping() {
     const r = await v3Fetch(cfg, '/api/ext/ping');
     if (!r.ok) return r;
     if (!r.data || r.data.ok !== true) return { ok: false, error: 'bad_response' };
+    syncTtsTexts();
     return { ok: true, store: cleanText(r.data.store, 60) };
 }
+
+// ---- 門市後台設定的播報文字：連上 v3 時、每 10 分鐘、v3 金鑰變了時抓一次，存 chrome.storage.local.ttsTextsStore ----
+const TTS_SYNC_ALARM = 'sat-tts-sync';
+const TTS_KEY_RE = /^[a-z]+\.[A-Za-z]{2,30}$/;
+async function syncTtsTexts() {
+    const cfg = await getV3Config();
+    if (!cfg) return;
+    const r = await v3Fetch(cfg, '/api/ext/tts-texts');
+    if (!r.ok || !r.data || typeof r.data.texts !== 'object' || !r.data.texts) return;
+    const texts = {};
+    for (const [k, v] of Object.entries(r.data.texts).slice(0, 100)) {
+        if (TTS_KEY_RE.test(k) && typeof v === 'string' && v.trim()) texts[k] = v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
+    }
+    await chrome.storage.local.set({ ttsTextsStore: texts });
+}
+chrome.alarms.create(TTS_SYNC_ALARM, { periodInMinutes: 10, delayInMinutes: 0.2 });
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === TTS_SYNC_ALARM) syncTtsTexts().catch(() => {}); });
+chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === 'local' && ch.v3Token) {
+        if (ch.v3Token.newValue) syncTtsTexts().catch(() => {});
+        else chrome.storage.local.remove('ttsTextsStore');
+    }
+});
 
 // ---- PDA 刷取／報到同步（pda-relay.js 在蝦皮取件頁呼叫）：只送物流單號與櫃位，不送姓名電話 ----
 const RELAY_CODE_RE = /^[A-Z0-9#-]{3,40}$/;
