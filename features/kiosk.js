@@ -195,15 +195,22 @@
 
   // ---------- 樣式（只插一次） ----------
   const STYLE = [
-    '#kiosk-overlay{position:fixed;inset:0;width:100vw;height:100vh;background:rgba(0,0,0,.9);z-index:var(--sat-z-lock,2147483000);display:flex;justify-content:center;align-items:center;color:#fff;font-size:3em;font-weight:bold;text-align:center;flex-direction:column;animation:sat-kiosk-fade .5s ease-in-out}',
-    '#kiosk-overlay .sat-kiosk-overlay__sub{font-size:.5em;color:#ddd;margin-top:10px;font-weight:normal}',
+    '#kiosk-overlay{position:fixed;inset:0;width:100vw;height:100vh;background:rgba(0,0,0,.85);z-index:var(--sat-z-lock,2147483000);display:flex;justify-content:center;align-items:center;color:#fff;font-size:clamp(32px,6vw,64px);font-weight:bold;text-align:center;flex-direction:column;gap:.35em;animation:sat-kiosk-fade .5s ease-in-out}',
+    '#kiosk-overlay p{margin:0}',
+    '#kiosk-overlay .sat-kiosk-overlay__sub{font-size:1em;color:#fff;font-weight:bold}',
+    '#kiosk-overlay .sat-kiosk-overlay__hours{font-size:.42em;color:#ddd;font-weight:normal;margin-top:.4em}',
+    '#kiosk-overlay .sat-kiosk-overlay__art{width:3.2em;height:3.2em;margin-top:.3em}',
     '#kiosk-overlay .sat-kiosk-overlay__dots{width:80px;height:40px;display:flex;justify-content:space-around;align-items:center;margin-top:20px}',
     '#kiosk-overlay .sat-kiosk-overlay__dot{width:15px;height:15px;border-radius:50%;background:#fff;animation:sat-kiosk-pulse 1.4s ease-in-out infinite}',
     '@keyframes sat-kiosk-fade{from{opacity:0}to{opacity:1}}',
     '@keyframes sat-kiosk-pulse{0%,70%,100%{transform:scale(.6);opacity:.5}35%{transform:scale(1);opacity:1}}',
-    '#sat-kiosk-hours{position:fixed;left:0;right:0;top:0;height:36px;line-height:36px;text-align:center;font-size:16px;pointer-events:none;z-index:var(--sat-z-banner,9500);background:rgba(15,23,42,.78);color:#fff}',
-    '#sat-kiosk-hours.sat-kiosk-hours--warn{background:#dc2626;font-weight:bold}',
-    '#sat-kiosk-hours.sat-kiosk-hours--paused{background:rgba(71,85,105,.85)}',
+    // 底部置中的橘色梯形橫幅；倒數時往上長高、多一行警告
+    '#sat-kiosk-hours{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(92vw,820px);padding:10px 90px 12px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;color:#fff;font-weight:bold;font-size:clamp(18px,2.6vw,28px);line-height:1.3;pointer-events:none;z-index:var(--sat-z-banner,9500);background:#ee4d2d;clip-path:polygon(70px 0,calc(100% - 70px) 0,100% 100%,0 100%);transition:padding .3s ease}',
+    '#sat-kiosk-hours .sat-kiosk-hours__warn{display:none;font-size:1.08em}',
+    '#sat-kiosk-hours.sat-kiosk-hours--warn{padding-top:18px}',
+    '#sat-kiosk-hours.sat-kiosk-hours--warn .sat-kiosk-hours__warn{display:block;animation:sat-kiosk-blink 1.2s ease-in-out infinite}',
+    '#sat-kiosk-hours.sat-kiosk-hours--paused{background:#64748b}',
+    '@keyframes sat-kiosk-blink{0%,100%{opacity:1}50%{opacity:.55}}',
     '#sat-kiosk-home-notice{margin:8px 0 0;font-size:1.1em;color:#ee4d2d;font-weight:bold;text-align:center}',
     '#sat-kiosk-reopen{position:fixed;left:16px;bottom:16px;z-index:var(--sat-z-modal,100000);font-size:18px;padding:10px 18px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;color:#0f172a}',
     '.sat-kiosk-modal--verify .sat-confirm__buttons{display:none}',
@@ -1065,24 +1072,53 @@
       overlayTestTimer = null;
     }
   }
+  // 自己畫的「打烊吊牌」小圖（不用任何外部圖片）
+  function closedArt() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 120');
+    svg.setAttribute('class', 'sat-kiosk-overlay__art');
+    svg.setAttribute('aria-hidden', 'true');
+    const add = (tag, attrs) => {
+      const e = doc.createElementNS(NS, tag);
+      Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));
+      svg.appendChild(e);
+      return e;
+    };
+    add('path', { d: 'M40 44 L60 14 L80 44', fill: 'none', stroke: '#fff', 'stroke-width': '4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    add('circle', { cx: '60', cy: '14', r: '5', fill: '#fff' });
+    add('rect', { x: '14', y: '44', width: '92', height: '58', rx: '12', fill: '#ee4d2d', stroke: '#fff', 'stroke-width': '4' });
+    const tx = add('text', { x: '60', y: '82', 'text-anchor': 'middle', 'font-size': '26', 'font-weight': '900', fill: '#fff', 'font-family': 'system-ui,sans-serif' });
+    tx.textContent = 'CLOSED';
+    tx.setAttribute('textLength', '76');
+    tx.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+    return svg;
+  }
   function createKioskOverlay(mode, info) {
     ensureStyle();
     let ov = doc.getElementById('kiosk-overlay');
     const s = root.SatRouter.settings() || (root.SatSettings ? root.SatSettings.defaults() : {});
     const openT = H.parseHHMM(s.kioskOpenTime) == null ? H.DEFAULT_OPEN : s.kioskOpenTime;
     const closeT = H.parseHHMM(s.kioskCloseTime) == null ? H.DEFAULT_CLOSE : s.kioskCloseTime;
-    const lines = [
-      L.clampText(s.kioskClosedText, 40) || '已打烊，謝謝光臨',
-      TEXT.hours(H.rangeText(openT, closeT)),
-    ];
-    if (info && info.state && !info.state.allDay) lines.push(TEXT.reopenAt(H.formatHHMM(H.parseHHMM(openT))));
+    // 打烊後：「今日營業到此結束／謝謝您的光臨」；開店前：「尚未開始營業／請依營業時間再度光臨」
+    const st = info && info.state;
+    let beforeOpen = false;
+    if (st && !st.open && !st.allDay && st.nextCloseAt) {
+      const lastClose = new Date(st.nextCloseAt - 86400000);
+      beforeOpen = lastClose.toDateString() !== new Date(clock()).toDateString();
+    }
+    const custom = L.clampText(s.kioskClosedText, 40);
+    const lines = beforeOpen
+      ? ['尚未開始營業', '請依營業時間再度光臨']
+      : (custom && custom !== '已打烊，謝謝光臨' ? [custom] : ['今日營業到此結束', '謝謝您的光臨']);
+    const hoursLine = '營業時間：' + H.rangeText(openT, closeT).replace('–', '~');
     if (!ov) {
       ov = doc.createElement('div');
       ov.id = 'kiosk-overlay';
       (doc.body || doc.documentElement).appendChild(ov);
     }
     ov.dataset.satMode = mode;
-    const sig = JSON.stringify(lines);
+    const sig = JSON.stringify([lines, hoursLine]);
     if (ov.dataset.satSig === sig) return ov;
     ov.dataset.satSig = sig;
     const nodes = lines.map((t, i) => {
@@ -1091,15 +1127,10 @@
       if (i > 0) p.className = 'sat-kiosk-overlay__sub';
       return p;
     });
-    const dots = doc.createElement('div');
-    dots.className = 'sat-kiosk-overlay__dots';
-    for (let i = 0; i < 3; i++) {
-      const d = doc.createElement('div');
-      d.className = 'sat-kiosk-overlay__dot';
-      d.style.animationDelay = i * 0.2 + 's';
-      dots.appendChild(d);
-    }
-    ov.replaceChildren(...nodes, dots);
+    const hp = doc.createElement('p');
+    hp.className = 'sat-kiosk-overlay__hours';
+    hp.textContent = hoursLine;
+    ov.replaceChildren(...nodes, closedArt(), hp);
     return ov;
   }
   // 測試打烊畫面：切換；15 秒後自動關閉
@@ -1157,17 +1188,25 @@
       };
       ['pointerdown', 'touchstart', 'keydown'].forEach((t) => ctx.on(doc, t, mark, true));
 
-      function renderBanner(text, cls) {
+      function renderBanner(warnText, hoursText, cls) {
         let b = doc.getElementById('sat-kiosk-hours');
         if (!b) {
           b = ctx.el(doc.createElement('div'));
           b.id = 'sat-kiosk-hours';
           b.setAttribute('role', 'status');
+          const w = doc.createElement('div');
+          w.className = 'sat-kiosk-hours__warn';
+          const h = doc.createElement('div');
+          h.className = 'sat-kiosk-hours__time';
+          b.append(w, h);
           doc.body.appendChild(b);
         }
         const c = cls ? 'sat-kiosk-hours--' + cls : '';
         if (b.className !== c) b.className = c;
-        if (b.textContent !== text) b.textContent = text;
+        const w = b.querySelector('.sat-kiosk-hours__warn');
+        const h = b.querySelector('.sat-kiosk-hours__time');
+        if (w.textContent !== warnText) w.textContent = warnText;
+        if (h.textContent !== hoursText) h.textContent = hoursText;
       }
       const removeBanner = () => {
         const b = doc.getElementById('sat-kiosk-hours');
@@ -1192,10 +1231,11 @@
         const range = H.rangeText(st.openTime, st.closeTime);
         // 橫幅
         if (onKiosk) {
-          if (paused) renderBanner(TEXT.hours(range) + ' ' + TEXT.paused, 'paused');
-          else if (!st.open) renderBanner(TEXT.sayClosed, 'warn');
-          else if (st.warn) renderBanner(TEXT.countdown(L.countdownText(st.msToClose)), 'warn');
-          else renderBanner(TEXT.hours(range), '');
+          const hoursText = '營業時間：' + range.replace('–', '~');
+          if (paused) renderBanner('', hoursText + ' ' + TEXT.paused, 'paused');
+          else if (!st.open) renderBanner('', hoursText, '');
+          else if (st.warn) renderBanner('⚠️距離打烊時間剩餘' + Math.max(1, Math.ceil(st.msToClose / 60000)) + '分鐘⚠️', hoursText, 'warn');
+          else renderBanner('', hoursText, '');
         } else removeBanner();
         // 遮罩
         const lastCloseAt = st.open || st.allDay ? null : st.nextCloseAt - 86400000;
