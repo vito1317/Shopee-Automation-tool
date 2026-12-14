@@ -214,6 +214,24 @@
     '#sat-kiosk-home-notice{margin:8px 0 0;font-size:1.1em;color:#ee4d2d;font-weight:bold;text-align:center}',
     '#sat-kiosk-reopen{position:fixed;left:16px;bottom:16px;z-index:var(--sat-z-modal,100000);font-size:18px;padding:10px 18px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;color:#0f172a}',
     '.sat-kiosk-modal--verify .sat-confirm__buttons{display:none}',
+    // 驗證方式：白色全螢幕、三張彩色大卡片（藍＝驗證碼、橘＝證件、紅＝取消）
+    '.sat-confirm-overlay.sat-kiosk-modal--verify{background:#fff}',
+    '.sat-kiosk-modal--verify .sat-confirm{background:#fff;box-shadow:none;max-width:min(96vw,1200px);width:100%;padding:24px;text-align:center}',
+    '.sat-kiosk-modal--verify .sat-confirm__title{font-size:clamp(30px,4.2vw,52px);color:#282828;font-weight:900;margin-bottom:28px}',
+    '.sat-kiosk-modal--verify .sat-kiosk-cards{gap:clamp(12px,2vw,28px);flex-wrap:nowrap}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card{flex:1;max-width:340px;min-height:clamp(280px,40vh,420px);border:none;border-radius:10px;padding:clamp(28px,5vh,56px) 12px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:space-between;box-shadow:0 6px 16px rgba(0,0,0,.14);transition:transform .15s}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card:active{transform:scale(.97)}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card[data-sat-choice=pin]{background:#1c71c8}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card[data-sat-choice=id]{background:#e0871a}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card[data-sat-choice=cancel]{background:#ed4d4d}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card svg{width:clamp(72px,10vw,110px);height:clamp(72px,10vw,110px);margin:0 auto;color:#fff;stroke:#fff}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card svg [stroke]{stroke:#fff}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card svg [fill]:not([fill=none]){fill:#fff}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card__name{font-size:clamp(26px,3.4vw,42px);font-weight:900;line-height:1.2}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card__key{background:rgba(255,255,255,.25);color:#fff;font-size:.7em;vertical-align:middle}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card__desc{font-size:clamp(15px,1.7vw,21px);font-weight:bold;color:#fff;margin-top:8px}',
+    '.sat-kiosk-modal--verify .sat-kiosk-card--disabled{opacity:.35}',
+    '#sat-kiosk-pin-cancel{position:fixed;right:16px;bottom:16px;z-index:var(--sat-z-modal,100000);font-size:20px;font-weight:bold;padding:14px 22px;border-radius:8px;border:none;background:#ff4747;color:#fff;cursor:pointer}',
     '.sat-kiosk-cards{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;margin-top:12px}',
     '.sat-kiosk-card{flex:1 1 200px;max-width:260px;border:2px solid #e2e8f0;border-radius:14px;padding:18px 14px;text-align:center;cursor:pointer;background:#fff}',
     '.sat-kiosk-card svg{width:56px;height:56px;display:block;margin:0 auto 8px}',
@@ -648,6 +666,8 @@
       id: [['rect', { x: 4, y: 10, width: 40, height: 28, rx: 4, fill: 'none', stroke: '#2563eb', 'stroke-width': 3 }], ['circle', { cx: 16, cy: 22, r: 5, fill: 'none', stroke: '#2563eb', 'stroke-width': 2.5 }], ['path', { d: 'M8 33c2-5 14-5 16 0M28 18h12M28 24h12M28 30h8', stroke: '#2563eb', 'stroke-width': 2.5, fill: 'none' }]],
       // 返回
       back: [['path', { d: 'M20 12L8 24l12 12M9 24h31', stroke: '#475569', 'stroke-width': 3.5, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
+      // 取消（叉叉）
+      x: [['path', { d: 'M12 12L36 36M36 12L12 36', stroke: '#475569', 'stroke-width': 5, fill: 'none', 'stroke-linecap': 'round' }]],
     };
     (shapes[kind] || []).forEach(([tag, attrs]) => {
       const n = doc.createElementNS(SVG_NS, tag);
@@ -695,7 +715,7 @@
         const items = [
           { key: '1', value: 'pin', icon: 'pin', name: TEXT.verifyPin, desc: TEXT.verifyPinDesc, on: true },
           { key: '2', value: 'id', icon: 'id', name: TEXT.verifyId, desc: withId ? TEXT.verifyIdDesc : TEXT.verifyIdOff, on: withId },
-          { key: '3', value: 'cancel', icon: 'back', name: TEXT.verifyCancel, desc: TEXT.verifyCancelDesc, on: true },
+          { key: '3', value: 'cancel', icon: 'x', name: TEXT.verifyCancel, desc: TEXT.verifyCancelDesc, on: true },
         ];
         items.forEach((it) => {
           const card = doc.createElement('div');
@@ -727,8 +747,25 @@
         return wrap;
       }
 
+      // 客人還在勾選這次要拿的包裹：等勾選畫面關掉再出現，不要疊在一起
+      let waitingPick = false;
+      const picking = () => doc.documentElement && doc.documentElement.dataset.satPicking === '1';
+      ctx.on(root, 'sat-pick-closed', () => {
+        if (!waitingPick) return;
+        waitingPick = false;
+        if (ctx.alive !== false && firstVisible(SEL.pinStep)) openChooser(false);
+      });
+      ctx.on(root, 'sat-pick-opened', () => {
+        // 驗證方式先出現、勾選畫面後到：先收起來，勾選完再開
+        if (chooser) {
+          waitingPick = true;
+          chooser.m.close('deferred');
+        }
+      });
+
       async function openChooser(reopen, refresh) {
         if (chooser) return;
+        if (picking()) { waitingPick = true; return; }
         const withId = !!idButton();
         const now = Date.now();
         if (!refresh) firstOpenAt = now;
@@ -752,8 +789,11 @@
         chooser = null;
         if (ctx.alive === false) return;
         if (v === 'refresh') return openChooser(reopen, true);
+        if (v === 'deferred') return;
         if (v === 'pin') {
           addReopen();
+          decoratePinScreen();
+          say(ctx, TEXT.verifyPinChosen, { key: 'kiosk-verify-pin' });
         } else if (v === 'id') {
           const b = idButton();
           if (b) {
@@ -761,6 +801,39 @@
             say(ctx, TEXT.verifyIdChosen, { key: 'kiosk-verify-id' });
           }
         } else if (v === 'cancel') {
+          await cancelPickup();
+        }
+      }
+
+      // 驗證碼頁：標題補上「無須出示身分證件」、證件鈕改字、右下角加「無攜帶證件，取消取件」
+      function decoratePinScreen() {
+        const pin = firstVisible(SEL.pinStep);
+        if (!pin) return;
+        pin.querySelectorAll('.sp-title-new').forEach((el) => {
+          if (el.textContent.trim() === '請輸入取件驗證碼') el.textContent = TEXT.pinScreenTitle;
+        });
+        const idb = idButton();
+        if (idb && idb.textContent.trim() !== TEXT.pinScreenIdBtn) idb.textContent = TEXT.pinScreenIdBtn;
+        if (!doc.getElementById('sat-kiosk-pin-cancel')) {
+          const b = ctx.el(doc.createElement('button'));
+          b.id = 'sat-kiosk-pin-cancel';
+          b.type = 'button';
+          b.textContent = TEXT.pinScreenCancel;
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            removePinCancel();
+            cancelPickup();
+          });
+          doc.body.appendChild(b);
+        }
+      }
+      const removePinCancel = () => {
+        const b = doc.getElementById('sat-kiosk-pin-cancel');
+        if (b) b.remove();
+      };
+
+      async function cancelPickup() {
+        {
           const back = firstVisible(SEL.pinBack);
           if (!back) return;
           fireClick(back);
@@ -782,6 +855,7 @@
         } else if (!pinEl && pinVisible) {
           pinVisible = false;
           removeReopen();
+          removePinCancel();
         }
         // K4／K12：證件鈕晚出現 → 啟用卡片 2，並重唸一次
         if (pinVisible && chooser && !chooser.withId && idButton()) chooser.m.close('refresh');

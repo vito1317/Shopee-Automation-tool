@@ -96,8 +96,14 @@
         if (topObserver) { topObserver.disconnect(); topObserver = null; }
         clearTimeout(closeTimer);
         demo = false;
+        const wasOpen = !!overlay;
         if (overlay) overlay.remove();
         overlay = null;
+        // 讓報到機的「驗證方式」等勾選完才出現（同一個 isolated world，用 window 事件溝通）
+        if (wasOpen) {
+            try { delete document.documentElement.dataset.satPicking; } catch (e) {}
+            try { window.dispatchEvent(new CustomEvent('sat-pick-closed')); } catch (e) {}
+        }
     }
 
     let demo = false; // 預覽模式：假資料，不送出
@@ -196,6 +202,8 @@
         box.append(row);
         overlay.append(box);
         (document.body || document.documentElement).append(overlay);
+        try { document.documentElement.dataset.satPicking = '1'; } catch (e) {}
+        try { window.dispatchEvent(new CustomEvent('sat-pick-opened')); } catch (e) {}
         keepOnTop();
         log('顯示勾選畫面', all.length, '件');
         refresh();
