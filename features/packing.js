@@ -68,10 +68,11 @@
     nddList: '/sp-api/point/dop/ndd_order/list',
     hdList: '/sp-api/point/dropoff/hd_order/list',
     apollo: '/sp-api/apollo/get',
+    fbsPending: '/sp-api/point/sorting/package_free_to/pending/list',
   };
   const api = root.SatApi.client({
     moduleId: 'packing.core',
-    get: [PATH.nddList, PATH.hdList, PATH.detail],
+    get: [PATH.nddList, PATH.hdList, PATH.detail, PATH.fbsPending],
     post: [PATH.update, PATH.ctUpdate],
   });
 
@@ -1802,6 +1803,103 @@
     },
     leave() {
       reminderRerender = null;
+    },
+  });
+
+  // ================================================================
+  // 頁首顯示 NDD／FBS 還有幾個要包（featureHeaderPackCount）
+  // 多個分頁共用 chrome.storage.local 快取，2 分鐘查一次；只讀，不改任何資料
+  // ================================================================
+  const HDR_KEY = 'headerPackCount';
+  const HDR_POLL_MS = 120000;
+  async function headerCountTotal(path, base) {
+    // count：NDD 有 total 只要 1 筆；FBS 沒把握有 total，拿整頁 300 筆來數
+    const r = await api.get(path, Object.assign({ pageno: 1, count: 1 }, base || {}), { timeoutMs: 10000 });
+    if (!r.ok || !r.data) return null;
+    const total = Number(r.data.total);
+    if (Number.isFinite(total)) return total;
+    return Array.isArray(r.data.list) ? r.data.list.length : null;
+  }
+  async function headerCounts(force) {
+    const c = (await lget(HDR_KEY)) || {};
+    if (!force && typeof c.ts === 'number' && now() - c.ts < HDR_POLL_MS) return c;
+    if (!(await claim(HDR_KEY, 'lock', 15000))) {
+      for (let i = 0; i < 20; i++) {
+        await sleep(250);
+        const c2 = (await lget(HDR_KEY)) || {};
+        if (typeof c2.ts === 'number' && now() - c2.ts < HDR_POLL_MS) return c2;
+      }
+      return c;
+    }
+    const [ndd, fbs] = await Promise.all([headerCountTotal(PATH.nddList), headerCountTotal(PATH.fbsPending, { count: 300 })]);
+    const out = { ts: now(), ndd: ndd == null ? c.ndd : ndd, fbs: fbs == null ? c.fbs : fbs, lock: null };
+    await lset({ [HDR_KEY]: out });
+    return out;
+  }
+  function renderHeaderCount(c) {
+    let chip = doc.getElementById('sat-hdr-pack');
+    if (!chip) {
+      chip = doc.createElement('div');
+      chip.id = 'sat-hdr-pack';
+      chip.style.cssText = 'display:inline-flex;gap:8px;align-items:center;margin-left:18px;vertical-align:middle;font:700 14px system-ui,"Noto Sans TC",sans-serif;white-space:nowrap';
+    }
+    const bc = doc.querySelector('.ssc-breadcrumb');
+    if (bc && bc.parentElement) {
+      if (chip.parentElement !== bc.parentElement || chip.previousElementSibling !== bc) bc.after(chip);
+      chip.style.position = '';
+    } else if (!chip.isConnected) {
+      // 找不到麵包屑：固定在畫面上方
+      chip.style.position = 'fixed';
+      chip.style.top = '14px';
+      chip.style.left = '50%';
+      chip.style.transform = 'translateX(-50%)';
+      chip.style.zIndex = '2000';
+      (doc.body || doc.documentElement).appendChild(chip);
+    }
+    const sig = JSON.stringify([c.ndd, c.fbs]);
+    if (chip.dataset.sig === sig) return;
+    chip.dataset.sig = sig;
+    const pill = (label, n, href) => {
+      const a = doc.createElement('a');
+      a.href = href;
+      const has = typeof n === 'number' && n > 0;
+      a.textContent = label + ' 待包 ' + (typeof n === 'number' ? n : '–');
+      a.title = '點一下前往' + label + '裝箱頁';
+      a.style.cssText = 'padding:4px 12px;border-radius:999px;text-decoration:none;' + (has ? 'background:#ee4d2d;color:#fff' : 'background:#f1f5f9;color:#64748b');
+      return a;
+    };
+    chip.replaceChildren(pill('NDD', c.ndd, '/outbound-management/pack-to'), pill('FBS', c.fbs, '/outbound-management/pack-seller-to/list'));
+  }
+  R.register({
+    id: 'packing.headerCount',
+    match: (u) => !RT.KIOSK.test(u.pathname) && root.top === root,
+    enabled: (s) => isOn(s, 'featureHeaderPackCount'),
+    enter(ctx) {
+      let running = false;
+      let last = null;
+      const tick = async (force) => {
+        if (running) return;
+        running = true;
+        try {
+          const c = await headerCounts(force === true);
+          if (!ctx.alive) return;
+          last = c;
+          renderHeaderCount(c);
+        } finally {
+          running = false;
+        }
+      };
+      ctx.interval(tick, 15000);
+      // SPX 換頁會重畫麵包屑：每秒確認一下位置還在（不發請求）
+      ctx.interval(() => { if (last) renderHeaderCount(last); }, 1000);
+      // 裝箱完成後馬上更新
+      ctx.onApi(PATH.complete, () => setTimeout(() => tick(true), 1500));
+      ctx.onApi(PATH.ctComplete, () => setTimeout(() => tick(true), 1500));
+      ctx.cleanup(() => {
+        const chip = doc.getElementById('sat-hdr-pack');
+        if (chip) chip.remove();
+      });
+      tick();
     },
   });
 

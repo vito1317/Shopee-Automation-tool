@@ -310,12 +310,20 @@
                 bump();
                 if (isDemo) { p.refused = !p.refused; paintRefused(); return; }
                 if (!p.refused) {
-                    const UI = globalThis.SatUI;
-                    const ok = UI && UI.confirm
-                        ? await UI.confirm({ title: '這件包裹不取、等退回？', body: '單號末四碼 ' + p.tracking.slice(-4) + '。櫃檯會看到這個標記；之後還是可以領。', options: [{ key: '1', label: '確定不取', value: true, primary: true }, { key: '2', label: '取消', value: false }], cancelValue: false })
-                        : true;
-                    keepOnTop();
-                    if (!ok || !overlay) return;
+                    // 勾選畫面永遠在最上層，彈窗會被蓋住：改成在按鈕上「再按一次確認」
+                    if (refuseBtn.dataset.arm !== '1') {
+                        refuseBtn.dataset.arm = '1';
+                        refuseBtn.textContent = '再按一次確認不取';
+                        refuseBtn.style.background = '#b91c1c';
+                        refuseBtn.style.borderColor = '#b91c1c';
+                        refuseBtn.style.color = '#fff';
+                        clearTimeout(refuseBtn._t);
+                        refuseBtn._t = setTimeout(() => { delete refuseBtn.dataset.arm; refuseBtn.style.cssText = ''; paintRefused(); }, 4000);
+                        return;
+                    }
+                    clearTimeout(refuseBtn._t);
+                    delete refuseBtn.dataset.arm;
+                    refuseBtn.style.cssText = '';
                     p.refused = true;
                     // 這次先不勾（客人還是可以點回來）
                     if (chosen.has(p.tracking) && !single) card.click();

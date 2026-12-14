@@ -172,7 +172,7 @@
   const W = (arr) => Object.freeze(arr.map(normPath));
   const UNIT_WHITELIST = Object.freeze({
     packing: Object.freeze({
-      get: W(['/point/dop/ndd_order/list', '/point/dropoff/hd_order/list', '/point/sorting/transport/detail']),
+      get: W(['/point/dop/ndd_order/list', '/point/dropoff/hd_order/list', '/point/sorting/transport/detail', '/point/sorting/package_free_to/pending/list']),
       post: W(['/point/sorting/transport/update', '/point/sorting/container_task/update']),
     }),
     checkout: Object.freeze({ get: W(['/point/collection/outbound_task/order/list']), post: W([]) }),
