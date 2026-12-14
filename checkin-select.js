@@ -51,13 +51,22 @@
     // 每位收件人的包裹（以 co_num 對應；對不到時以手機末三碼過濾 sample 查詢結果）
     async function parcelsFor(recipient) {
         const coNums = [...new Set((recipient.check_in_order_list || []).map(o => String((o && o.co_num) || '')).filter(Boolean))];
+        lookupStats.co += coNums.length;
+        if (!coNums.length && !lookupStats.orderKeys) {
+            const o0 = (recipient.check_in_order_list || [])[0];
+            lookupStats.orderKeys = o0 ? Object.keys(o0).slice(0, 12).join(',') : '（沒有 check_in_order_list）';
+        }
         const suffix = digits(recipient.recipient_phone_suffix || recipient.recipient_phone).slice(-3);
         const seen = new Map();
         for (const co of coNums.slice(0, MAX_LOOKUPS)) {
             let rows = [];
             try { rows = await pendingRows(co); } catch (e) { rows = []; }
             const mine = rows.filter(r => coNums.includes(String(r.co_num || '')));
-            const use = mine.length ? mine : rows.filter(r => suffix && digits(r.recipient_phone).slice(-3) === suffix);
+            const bySuffix = rows.filter(r => suffix && digits(r.recipient_phone).slice(-3) === suffix);
+            // sample_co_num 查的就是這位收件人的待取清單；對不到欄位時（報到機帳號回傳的欄位較少）整份採用
+            const use = mine.length ? mine : (bySuffix.length ? bySuffix : rows);
+            lookupStats.rows += rows.length; lookupStats.mine += mine.length; lookupStats.used += use.length;
+            if (rows[0] && !lookupStats.keys) lookupStats.keys = Object.keys(rows[0]).slice(0, 12).join(',');
             for (const r of use) {
                 const tn = String(r.shipment_id || r.scan_tracking_number || '').toUpperCase().trim();
                 if (tn && !seen.has(tn)) seen.set(tn, { tracking: tn, cod: amountOf(r), co: coNums.includes(String(r.co_num || '')) ? String(r.co_num) : '' });
@@ -312,6 +321,7 @@
         try { chrome.storage.local.set({ checkinSelectDiag: { text: String(text), at: Date.now() } }); } catch (e) {}
     }
     let lastLookupNote = '';
+    let lookupStats = { co: 0, rows: 0, mine: 0, used: 0, keys: '', orderKeys: '' };
 
     window.addEventListener('spx-ext-check-phone', async e => {
         if (!enabled) { diag('收到報到資料，但「讓客人勾選」開關沒開（或報到機模式沒開）'); return; }
@@ -324,13 +334,18 @@
         const key = list.map(r => (r.check_in_order_list || []).map(o => o && o.co_num).join(',')).join('|');
         if (key === lastPhoneKey && overlay) return;
         lastPhoneKey = key;
+        lookupStats = { co: 0, rows: 0, mine: 0, used: 0, keys: '', orderKeys: '' };
+        lastLookupNote = '';
         const groups = [];
         for (const r of list.slice(0, 5)) {
             try { groups.push({ parcels: await parcelsFor(r) }); } catch (err) {}
         }
         log('查到包裹數', groups.map(g => g.parcels.length).join('+'));
         if (!groups.some(g => g.parcels.length)) {
-            diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的'));
+            const s = lookupStats;
+            diag('收到報到資料（' + list.length + ' 位收件人），但查不到逐件包裹：' + (lastLookupNote || '查詢結果是空的') +
+                '｜報到單 ' + s.co + ' 張、查回 ' + s.rows + ' 筆、對到 ' + s.mine + ' 筆' +
+                (s.orderKeys ? '｜報到單欄位：' + s.orderKeys : '') + (s.keys ? '｜包裹欄位：' + s.keys : ''));
             return;
         }
         currentGroups = groups;
